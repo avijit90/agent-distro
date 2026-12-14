@@ -151,3 +151,32 @@ test("Pi removal retains concurrent additions to distro-created files", { skip: 
     }
   }
 });
+
+test("Pi portable hook package installs, reports ownership and uninstalls", { skip: process.env.DISTRO_PI_TESTS !== "1", timeout: 180000 }, () => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "distro-pi-hook-")));
+  const project = join(temp, "project"), agent = join(temp, "agent"); mkdirSync(project); mkdirSync(agent);
+  const original = Object.fromEntries(["PI_CODING_AGENT_DIR", "PI_OFFLINE", "DISTRO_CACHE_DIR"].map((key) => [key, process.env[key]]));
+  process.env.PI_CODING_AGENT_DIR = agent; process.env.PI_OFFLINE = "1"; process.env.DISTRO_CACHE_DIR = join(temp, "cache");
+  const repo = makeRepo({
+    "components/plugins/probe/plugin.yaml": "name: probe\ncomponents:\n  - components/hooks/guard\n",
+    "components/hooks/guard/hook.yaml": "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: guard.cjs\n",
+    "components/hooks/guard/guard.cjs": "console.log(JSON.stringify({decision:'pass'}));\n",
+  });
+  const commit = repo.commit("pin");
+  const src = { id: "fixture", repo: repo.dir, ref: commit, kind: "toolbox" as const };
+  const source = normalizeSource(src, { source: src.id, repo: src.repo, ref: commit, refKind: "commit", commit }, openTree(repo.dir, commit));
+  const o: PiOptions = { dir: temp, name: "probe", scope: "project", project };
+  writeFileSync(join(agent, "trust.json"), JSON.stringify({ [project]: true }));
+  try {
+    const result = installPi(o, { source, pkg: source.packages[0]! });
+    assert.deepEqual(result.dropped, []);
+    assert.equal(statusPi(o).receipts[0]?.active, true);
+    assert.equal(existsSync(join(result.receipt.build, "extensions/guard.ts")), true);
+    uninstallPi(o);
+    assert.equal(statusPi(o).receipts.length, 0);
+    assert.equal(existsSync(result.receipt.build), false);
+  } finally {
+    for (const [key, value] of Object.entries(original)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
