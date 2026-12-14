@@ -4,6 +4,7 @@ import { buildFromDir } from "./catalog.ts";
 import { openTree } from "./git.ts";
 import { materialize } from "./materialize.ts";
 import { capabilities } from "./native.ts";
+import { nativeHookPlan, writeNativeHooks } from "./native-hooks.ts";
 import { planPortable } from "./portable-build.ts";
 import type { Catalog } from "./schemas/catalog.ts";
 import type { SourceTree } from "./tree.ts";
@@ -51,12 +52,17 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
         if (pkg.requiresPlugins.length) { targets[target] = { available: false, reason: `unresolved plugin dependencies: ${pkg.requiresPlugins.join(", ")}`, unsupported }; continue; }
         const root = pkg.format === "toolbox" ? (target === "codex" ? `adapters/codex/plugins/${pkg.name}` : pkg.passthrough?.root) : pkg.root;
         if (root === undefined || !tree.entry(root)) { targets[target] = { available: false, reason: "native adapter missing", unsupported }; continue; }
-        if (pkg.components.hooks.length || (target === "codex" && pkg.format === "claude" && pkg.tokens.length)) {
+        if (target === "codex" && pkg.format === "claude" && pkg.tokens.length) {
           targets[target] = { available: false, reason: "native installer does not support this package", unsupported }; continue;
         }
+        let hooks: ReturnType<typeof nativeHookPlan>;
+        try { hooks = nativeHookPlan(tree, pkg, root, target); }
+        catch (error) { targets[target] = { available: false, reason: (error as Error).message, unsupported }; continue; }
+        for (const hook of hooks) { const index = unsupported.indexOf(`unsupported hook:${hook.name}`); if (index >= 0) unsupported.splice(index, 1); }
         const targetRoot = join(base, target);
         mkdirSync(targetRoot);
         materialize(tree, root, join(targetRoot, "plugin"));
+        writeNativeHooks(tree, hooks, join(targetRoot, "plugin"), target);
         const manifest = target === "codex" && existsSync(join(targetRoot, "plugin/.codex-plugin/plugin.json")) ? ".codex-plugin/plugin.json" : ".claude-plugin/plugin.json";
         const manifestPath = join(targetRoot, "plugin", manifest);
         const data = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown> : { name: pkg.name };
@@ -65,7 +71,7 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
         writeFileSync(manifestPath, json(data));
         const market = { name: `distro-${source.id}-${pkg.name}`, owner: { name: "agent-distro" }, plugins: [{ name: pkg.name, source: "./plugin" }] };
         write(join(targetRoot, target === "codex" ? ".agents/plugins/marketplace.json" : ".claude-plugin/marketplace.json"), json(market));
-        const metadata = { unsupported };
+        const metadata = { unsupported, ...(target === "codex" && hooks.length ? { hookTrustRequired: true } : {}) };
         write(join(targetRoot, ".agent-distro-release.json"), json(metadata));
         targets[target] = { available: true, path: target, ...metadata };
       }

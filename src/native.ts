@@ -1,3 +1,4 @@
+import { nativeHookPlan, writeNativeHooks } from "./native-hooks.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -234,7 +235,7 @@ export function capabilities(pkg: Package, target: Target): string[] {
   }
   return dropped;
 }
-export function support(source: SourceResult, pkg: Package, target: Target): { supported: boolean; dropped: string[]; reason?: string } {
+export function support(source: SourceResult, pkg: Package, target: Target): { supported: boolean; dropped: string[]; reason?: string; hookTrustRequired?: boolean } {
   if (target === "opencode" || target === "pi") {
     try {
       // Use the same planner as installation so preflight reports precisely what
@@ -247,12 +248,20 @@ export function support(source: SourceResult, pkg: Package, target: Target): { s
   }
   const dropped = capabilities(pkg, target);
   let reason: string | undefined;
-  if (pkg.components.hooks.length) reason = "plugin hooks are not supported";
-  else if (pkg.requiresPlugins.length) reason = "plugin dependencies are not resolved";
+  if (pkg.requiresPlugins.length) reason = "plugin dependencies are not resolved";
   else if (target === "codex" && pkg.format === "claude" && pkg.tokens.length) reason = "Claude path variables require an adapter";
   else if (pkg.format === "toolbox" && target === "codex" && !openTree(source.repo, source.commit).entry(`adapters/codex/plugins/${pkg.name}`)) reason = "no native Codex adapter";
   else if (pkg.format === "toolbox" && target === "claude-code" && !pkg.passthrough) reason = "no native Claude adapter";
-  return { supported: !reason, dropped, ...(reason ? { reason } : {}) };
+  if (!reason && pkg.components.hooks.length) {
+    try {
+      const tree = openTree(source.repo, source.commit);
+      const root = pkg.format === "toolbox" ? (target === "codex" ? `adapters/codex/plugins/${pkg.name}` : pkg.passthrough?.root) : pkg.root;
+      if (root === undefined || !tree.entry(root)) throw new Error(`no native ${target} adapter`);
+      nativeHookPlan(tree, pkg, root, target);
+      for (const hook of pkg.components.hooks) { const i = dropped.indexOf(`unsupported hook:${hook.name}`); if (i >= 0) dropped.splice(i, 1); }
+    } catch (error) { reason = (error as Error).message; }
+  }
+  return { supported: !reason, dropped, ...(reason ? { reason } : {}), ...(!reason && pkg.components.hooks.length && target === "codex" ? { hookTrustRequired: true } : {}) };
 }
 function build(o: Options, source: SourceResult, pkg: Package, marketplace: string): { path: string; version: string } {
   const tree = openTree(source.repo, source.commit);
@@ -261,7 +270,9 @@ function build(o: Options, source: SourceResult, pkg: Package, marketplace: stri
   const base = join(home(o.target), "agent-distro", "builds"); mkdirSync(base, { recursive: true });
   const path = join(base, `${marketplace}-${source.commit}-${randomUUID()}`); mkdirSync(path);
   try {
+    const hookPlan = nativeHookPlan(tree, pkg, root, o.target as "claude-code" | "codex");
     materialize(tree, root, join(path, "plugin"));
+    writeNativeHooks(tree, hookPlan, join(path, "plugin"), o.target as "claude-code" | "codex");
     const codexManifest = join(path, "plugin", ".codex-plugin", "plugin.json");
     const claudeManifest = join(path, "plugin", ".claude-plugin", "plugin.json");
     const manifest = existsSync(codexManifest) && o.target === "codex" ? codexManifest : claudeManifest;
@@ -284,9 +295,10 @@ export function install(o: Options) {
   if (o.target === "opencode") { const result = installOpenCode(o, select(o)); return { ...result, dropped: result.unsupported }; }
   if (o.target === "pi") return installPi(o, select(o));
   const project = key(o); if (o.target === "codex" && project) requireTrust(project);
-  const { source, pkg } = select(o); const dropped = capabilities(pkg, o.target);
+  const { source, pkg } = select(o);
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(pkg.name)) throw new Error(`unsupported plugin name: ${pkg.name}`);
   const capability = support(source, pkg, o.target);
+  const dropped = capability.dropped;
   if (!capability.supported) throw new Error(`${capability.reason}; ${dropped.join(", ")}`);
   return locked(o.target, (state, journal) => {
     if (o.target === "codex" && project) requireTrust(project);
@@ -316,7 +328,7 @@ export function install(o: Options) {
       editEnabled(read(join(home(o.target), "config.toml")), id, project ? related.some((r) => r.scope === "user") : true);
       if (project) editEnabled(read(join(project, ".codex", "config.toml")), id, true);
     }
-    if (previous && previous.commit === source.commit) return { receipt: previous, dropped };
+    if (previous && previous.commit === source.commit) return { receipt: previous, dropped, ...(capability.hookTrustRequired ? { hookTrustRequired: true } : {}) };
     const shared = related.find((r) => r.commit === source.commit);
     const built = shared ? { path: shared.build, version: shared.version } : build(o, source, pkg, marketplace);
     const receipt: Receipt = { source: source.id, name: pkg.name, marketplace, id, ref: source.ref, commit: source.commit, version: built.version, scope: o.scope, ...(project ? { project } : {}), build: built.path, buildDigest: buildDigest(built.path) };
@@ -339,7 +351,7 @@ export function install(o: Options) {
       } else { setEnabled(globalConfig, id, true, journal); listing(o.target, cwd); }
     } else transition(o.target, ["plugin", "install", id, "--scope", o.scope], cwd, journal);
     const final = listing(o.target, cwd); if (!nativeMatches(final, receipt, o.target)) throw new Error(`native listing does not confirm ${id} ${receipt.version} at ${o.scope}`);
-    state.receipts = [...state.receipts.filter((r) => r !== previous), receipt]; atomic(stateFile(o.target), JSON.stringify(state, null, 2) + "\n"); rmSync(journal); return { receipt, dropped };
+    state.receipts = [...state.receipts.filter((r) => r !== previous), receipt]; atomic(stateFile(o.target), JSON.stringify(state, null, 2) + "\n"); rmSync(journal); return { receipt, dropped, ...(capability.hookTrustRequired ? { hookTrustRequired: true } : {}) };
   });
 }
 export function uninstall(o: Options) {
