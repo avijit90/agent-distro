@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { installOpenCode, requireOpenCodeV2, statusOpenCode, uninstallOpenCode, type OpenCodeOptions } from "../src/opencode-native.ts";
+import { installOpenCode, requireOpenCodePermissionVersion, statusOpenCode, uninstallOpenCode, type OpenCodeOptions } from "../src/opencode-native.ts";
 import { support } from "../src/native.ts";
 import type { Package, SourceResult } from "../src/schemas/catalog.ts";
 import { isolateCache, makeRepo, tmp, withFakeOpenCode } from "./helpers.ts";
@@ -80,16 +80,16 @@ test("permission hook files participate in OpenCode ownership lifecycle", () => 
 }));
 
 
-test("permission hooks require verified OpenCode 2.x for support, install, and status", () => {
+test("permission hooks require verified OpenCode 2.4.1 for support, install, and status", () => {
   const f = fixture();
   f.source.commit = f.repo.commit("hook version", { "guard/hook.yaml": "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\nopencode: permission-v2\n", "guard/check.cjs": "console.log(JSON.stringify({decision:'pass'}));" });
   f.pkg.components.hooks = [{ type: "hook", name: "guard", path: "guard", realPath: "guard", entry: "guard/hook.yaml", linked: false, fileCount: 2, digest: "a".repeat(64), events: ["before-tool-call"] }];
-  for (const version of ["opencode v1.19.5", "unknown", "opencode v3.0.0"]) withFakeOpenCode(version, () => {
+  for (const version of ["opencode v1.19.5", "unknown", "opencode v3.0.0", "opencode v2.4.0", "opencode v2.5.0", "opencode v2.4.1-rc.1"]) withFakeOpenCode(version, () => {
     assert.equal(support(f.source, f.pkg, "opencode").supported, false);
-    assert.throws(() => installOpenCode(f.o, f), /require OpenCode 2.x/);
+    assert.throws(() => installOpenCode(f.o, f), /require OpenCode 2\.4\.1/);
   });
   const oldPath = process.env.PATH; process.env.PATH = tmp("distro-no-opencode-");
-  try { assert.throws(() => requireOpenCodeV2(["plugins/distro-probe-guard.js"]), /version probe failed/); }
+  try { assert.throws(() => requireOpenCodePermissionVersion(["plugins/distro-probe-guard.js"]), /version probe failed/); }
   finally { process.env.PATH = oldPath; }
   withFakeOpenCode("opencode v2.4.1", () => { installOpenCode(f.o, f); assert.equal(statusOpenCode(f.o).receipts[0]?.active, true); });
   withFakeOpenCode("opencode v1.19.5", () => { assert.equal(statusOpenCode(f.o).receipts[0]?.active, false); uninstallOpenCode(f.o); });

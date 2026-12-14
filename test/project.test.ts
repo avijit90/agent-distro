@@ -94,7 +94,7 @@ test("OpenCode permission hook passes project lock and sync", () => withFakeOpen
     writeFileSync(join(project, "installs.yaml"), JSON.stringify({ version: 1, installs: [{ source: "fixture", name: "fixture", ref: "main", target: "opencode" }] }));
     writeFileSync(join(catalog, "sources.yaml"), JSON.stringify({ version: 1, sources: [{ id: "fixture", repo: repo.url, kind: "toolbox", ref: "main" }] }));
     writeFileSync(join(catalog, "sources.lock"), serializeLock({ version: 1, locked: [{ source: "fixture", repo: repo.url, ref: "main", refKind: "branch", commit }] }));
-    withFakeOpenCode("opencode v1.19.5", () => assert.throws(() => projectLock(catalog, project), /OpenCode 2.x/));
+    withFakeOpenCode("opencode v1.19.5", () => assert.throws(() => projectLock(catalog, project), /OpenCode 2\.4\.1/));
     projectLock(catalog, project); const result = syncProject(project); assert.equal(result.ok, true, JSON.stringify(result));
     assert.match(readFileSync(join(project, ".opencode/plugins/distro-fixture-guard.js"), "utf8"), /permission.hook/);
   } finally { if (old === undefined) delete process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; else process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = old; rmSync(root, { recursive: true, force: true }); }
