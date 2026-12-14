@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { addSource, bumpSource, outdatedSource, recoverSource } from "./source-management.ts";
 import { projectLock, syncProject } from "./project.ts";
 import { buildFromDir, summarize } from "./catalog.ts";
 import { ConfigError, loadLock, loadSources, serializeLock, writeLock } from "./config.ts";
@@ -19,7 +20,7 @@ interface Args {
   positionals: string[];
 }
 
-const VALUE_FLAGS = new Set(["dir", "source", "ref", "target", "scope", "project"]);
+const VALUE_FLAGS = new Set(["dir", "source", "ref", "target", "scope", "project", "repo", "kind", "upstream", "upstream-ref"]);
 const BOOL_FLAGS = new Set(["json", "check", "write", "help", "version", "allow-moved-tags", "dry-run"]);
 
 export function parseArgs(argv: string[]): Args {
@@ -50,6 +51,10 @@ const HELP = `distro: one marketplace and installer for coding-agent extensions
 Usage: distro <command> [flags]
 
 Commands:
+  source recover  Restore files after an interrupted source update
+  source add <id> --repo <repo> --kind <kind> --ref <ref> [--upstream <repo> --upstream-ref <ref>]
+  source bump <id> --ref <ref>  Update the default pin (moved tags require --allow-moved-tags)
+  source outdated <id>  Compare the locked fork commit with its upstream ref
   project-lock  Pin project installs from the catalog
   sync       Apply project installs.lock (--dry-run to preview)
   tui        Browse and manage packages interactively
@@ -106,8 +111,9 @@ export function run(argv: string[]): number {
   }
   const dir = resolve(String(args.flags.get("dir") ?? "."));
   try {
-    if (args.positionals.length && !["show", "install", "uninstall", "status"].includes(args.command)) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
+    if (args.positionals.length && !["show", "install", "uninstall", "status", "source"].includes(args.command)) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
     switch (args.command) {
+      case "source": return cmdSource(dir, args, json);
       case "project-lock": { const result = projectLock(dir, resolve(String(args.flags.get("project") ?? "."))); emit(json, { ok: true, command: args.command, result }, [JSON.stringify(result)]); return 0; }
       case "sync": { const result = syncProject(resolve(String(args.flags.get("project") ?? ".")), args.flags.has("dry-run")); emit(json, { command: args.command, ...result }, [JSON.stringify(result, null, 2)]); return result.ok ? 0 : 1; }
       case "tui":
@@ -128,6 +134,25 @@ export function run(argv: string[]): number {
     else process.stderr.write(`error (${code}): ${(e as Error).message}\n`);
     return e instanceof UsageError ? 2 : 1;
   }
+}
+
+
+function cmdSource(dir: string, args: Args, json: boolean): number {
+  const [action, id, ...rest] = args.positionals;
+  if (action === "recover" && !id) { recoverSource(dir); emit(json, { ok: true, command: "source", action }, ["restored source files"]); return 0; }
+  if (!id || rest.length || !["add", "bump", "outdated"].includes(action ?? "")) throw new UsageError("source requires add, bump, or outdated followed by one source id");
+  const flag = (key: string): string | undefined => args.flags.get(key) as string | undefined;
+  let result: unknown;
+  if (action === "add") {
+    if (!flag("repo") || !flag("kind") || !flag("ref")) throw new UsageError("source add requires --repo, --kind and --ref");
+    if (flag("upstream-ref") && !flag("upstream")) throw new UsageError("--upstream-ref requires --upstream");
+    result = addSource(dir, { id, repo: flag("repo"), kind: flag("kind"), ref: flag("ref"), ...(flag("upstream") ? { upstream: { repo: flag("upstream"), ...(flag("upstream-ref") ? { ref: flag("upstream-ref") } : {}) } } : {}) });
+  } else if (action === "bump") {
+    if (!flag("ref")) throw new UsageError("source bump requires --ref");
+    result = bumpSource(dir, id, flag("ref")!, args.flags.has("allow-moved-tags"));
+  } else result = outdatedSource(dir, id);
+  emit(json, { ok: true, command: "source", action, result }, [JSON.stringify(result, null, 2)]);
+  return 0;
 }
 
 function cmdList(dir: string, args: Args, json: boolean): number {

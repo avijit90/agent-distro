@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join as pjoin, resolve as presolve } from "node:path";
 import { dirname } from "./paths.ts";
 import { repository } from "./schemas/common.ts";
@@ -204,4 +204,29 @@ export class GitTree implements SourceTree {
 
 export function openTree(repo: string, commit: string): GitTree {
   return new GitTree(ensureCommit(repo, commit), commit);
+}
+
+/** Compare the locked fork commit with an upstream commit using full histories in a disposable bare repo. */
+export function compareCommits(forkRepo: string, forkCommit: string, upstreamRepo: string, upstreamCommit: string): { ahead: number; behind: number; commonAncestor: boolean } {
+  if (!FULL_SHA.test(forkCommit) || !FULL_SHA.test(upstreamCommit)) throw new GitError("comparison requires full commit ids");
+  const path = mkdtempSync(pjoin(tmpdir(), "distro-compare-"));
+  try {
+    run(["init", "--bare", "--quiet", path]);
+    const fetchCommit = (repo: string, commit: string, namespace: string): void => {
+      const url = normalizeRepoUrl(repo);
+      try { run(["fetch", "--quiet", "--no-tags", "--", url, commit], { cwd: path }); }
+      catch {
+        // Some hosts do not serve object IDs directly; advertised heads and tags
+        // can still provide the complete history containing the locked commit.
+        run(["fetch", "--quiet", "--no-tags", "--", url, `+refs/heads/*:refs/cache/${namespace}/heads/*`, `+refs/tags/*:refs/cache/${namespace}/tags/*`], { cwd: path });
+      }
+      run(["cat-file", "-e", `${commit}^{commit}`], { cwd: path });
+    };
+    fetchCommit(forkRepo, forkCommit, "fork");
+    fetchCommit(upstreamRepo, upstreamCommit, "upstream");
+    let commonAncestor = true;
+    try { git(["merge-base", forkCommit, upstreamCommit], { cwd: path }); } catch { commonAncestor = false; }
+    const [ahead, behind] = run(["rev-list", "--left-right", "--count", `${forkCommit}...${upstreamCommit}`], { cwd: path }).trim().split(/\s+/).map(Number);
+    return { ahead: ahead!, behind: behind!, commonAncestor };
+  } finally { rmSync(path, { recursive: true, force: true }); }
 }

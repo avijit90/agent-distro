@@ -83,3 +83,17 @@ test("rejects duplicate skills, missing dependencies, unsafe paths and unsafe li
   tree.addSymlink("components/skills/example/escape", "../../../../outside");
   assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /unsafe source/);
 });
+
+test("maps plain commands to native prompts and refuses target-specific syntax", () => {
+  const { tree, pkg, source } = fixture();
+  tree.addFile("commands/go.md", "---\ndescription: Go\n---\nReview $ARGUMENTS\n");
+  tree.addFile("commands/unsafe.md", "Read ${CLAUDE_PLUGIN_ROOT}/file\n");
+  pkg.extras.push(...["go", "unsafe"].map((n) => ({ kind: "command", name: n, origin: "claude-code", purpose: "prompt", files: [`commands/${n}.md`], entry: `commands/${n}.md`, requires: [] })));
+  const opencode = planPortable(source, pkg, "opencode", "/tmp/target", tree);
+  assert.match(opencode.files.find((f) => f.path === "commands/go.md")!.content.toString(), /Review \$ARGUMENTS/);
+  assert.ok(opencode.unsupported.includes("undecided command:unsafe"));
+  const pi = planPortable(source, pkg, "pi", "/tmp/target", tree);
+  assert.match(pi.files.find((f) => f.path === "prompts/go.md")!.content.toString(), /Review \$@/);
+  assert.deepEqual(JSON.parse(pi.files.find((f) => f.path === "package.json")!.content.toString()).pi.prompts, ["./prompts"]);
+  assert.ok(pi.unsupported.includes("undecided command:unsafe"));
+});

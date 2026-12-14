@@ -69,3 +69,9 @@ Sync validates the complete selection before applying it and reports failures pe
 npm run typecheck && npm test         # offline
 DISTRO_LIVE=1 npm test                # also checks the recorded snapshots against GitHub
 ```
+
+### Managing source pins and forks
+
+`distro source add <id> --repo <location> --kind <claude-marketplace|claude-plugin|toolbox> --ref <ref>` adds and locks a source. For a fork, also provide `--upstream <location> --upstream-ref <ref>`. The upstream appears in `distro show --json`. `distro source outdated <id> --json` compares the **locked fork commit** to the current upstream ref and reports commits ahead and behind, plus whether the histories share an ancestor; it does not modify either repository. Fetching both histories requires access to those repositories.
+
+`distro source bump <id> --ref <ref>` updates only the source's default pin; other sources and other refs remain locked. An already locked release tag that moved requires `--allow-moved-tags`. Inspect upstream changes before accepting them. Existing installed packages and project locks are not automatically updated. Fork build versions remain commit-derived; explicit fork version overrides and command conversion are not yet implemented.

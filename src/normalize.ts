@@ -81,6 +81,7 @@ export function normalizeSource(source: Source, lock: LockEntry, tree: SourceTre
   packages.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return {
     id: source.id,
+    ...(source.upstream ? { upstream: source.upstream } : {}),
     repo: source.repo,
     kind: source.kind,
     ref: lock.ref,

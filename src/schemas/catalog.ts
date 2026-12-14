@@ -151,6 +151,7 @@ export type OutputStyle = z.infer<typeof outputStyleSchema>;
 export type Component = Skill | Agent | Hook | Mcp | Rule | OutputStyle;
 
 export const sourceResultSchema = z.strictObject({
+  upstream: z.strictObject({ repo: z.string(), ref: z.string().optional() }).optional(),
   id: slug,
   repo: z.string(),
   kind: z.enum(SOURCE_KINDS),

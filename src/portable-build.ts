@@ -146,9 +146,33 @@ export function planPortable(source: SourceResult, pkg: Package, target: "openco
   }
   if (Object.keys(servers).length) { if (target === "pi") configuration.mcpServers = servers; else configuration.mcp = { servers }; }
   for (const p of pkg.preserved) copy(safePath(p.path), `resources/preserved/${safePath(p.path)}`);
-  for (const e of pkg.extras) { unsupported.push(`undecided ${e.kind}:${e.name}`); for (const p of e.files) copy(safePath(p), `resources/extras/${name(e.kind)}/${name(e.name)}/${safePath(p)}`); }
+  let hasPrompts = false;
+  for (const e of pkg.extras) {
+    let mapped = false;
+    if (e.kind === "command" && e.entry && !e.inline) {
+      const entry = realpath(tree, safePath(e.entry));
+      if (entry.ok && entry.entry.type === "file") {
+        const text = tree.read(entry.path).toString("utf8");
+        const match = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text);
+        const meta = match ? object(parse(match[1]!)) : {};
+        let body = match ? text.slice(match[0].length) : text;
+        // Only translate plain prompt text with compatible all-arguments expansion.
+        // Claude-specific shell, paths, argument positions, metadata and file embeds
+        // need target-specific semantics and stay explicitly unsupported.
+        if (meta && Object.keys(meta).every((k) => k === "description") &&
+            (meta.description === undefined || typeof meta.description === "string") &&
+            !/(?:\$\{|\$[0-9@]|!`|@[\w./-]|\]\([^#])/m.test(body)) {
+          if (target === "pi") body = body.replaceAll("$ARGUMENTS", "$@");
+          add(`${target === "pi" ? "prompts" : "commands"}/${name(e.name)}.md`, `${Object.keys(meta).length ? `---\n${stringify(meta)}---\n` : ""}${body}`);
+          hasPrompts ||= target === "pi";
+          mapped = true;
+        }
+      }
+    }
+    if (!mapped) { unsupported.push(`undecided ${e.kind}:${e.name}`); for (const p of e.files) copy(safePath(p), `resources/extras/${name(e.kind)}/${name(e.name)}/${safePath(p)}`); }
+  }
   for (const hook of pkg.components.hooks) { unsupported.push(`unsupported hook:${hook.name}`); if (realpath(tree, safePath(hook.path)).ok) copy(hook.path, `resources/hooks/${name(hook.name)}`); }
   for (const style of pkg.components.outputStyles) { unsupported.push(`unsupported output-style:${style.name}`); if (realpath(tree, safePath(style.path)).ok) copy(style.path, `resources/output-styles/${name(style.name)}`); }
-  if (target === "pi") add("package.json", JSON.stringify({ name: name(pkg.name), version: pkg.builtVersion, keywords: ["pi-package"], pi: { skills: ["./skills"] } }, null, 2) + "\n");
+  if (target === "pi") add("package.json", JSON.stringify({ name: name(pkg.name), version: pkg.builtVersion, keywords: ["pi-package"], pi: { skills: ["./skills"], ...(hasPrompts ? { prompts: ["./prompts"] } : {}) } }, null, 2) + "\n");
   return { files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)), unsupported, configuration };
 }
