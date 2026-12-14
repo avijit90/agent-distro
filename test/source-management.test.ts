@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { addSource, bumpSource, outdatedSource } from "../src/source-management.ts";
@@ -101,4 +101,21 @@ it("versions a fork explicitly and requires a new revision for changed commits",
   result = buildFromDir(dir).sources[0]!;
   assert.equal(result.packages[0]!.builtVersion, "1.3.2+my-fork.2");
   assert.equal(result.fork!.revision, 2);
+});
+
+
+it("refuses recovery while a source operation owns the lock", async () => {
+  const { recoverSource } = await import("../src/source-management.ts");
+  const dir = tmp("distro-recovery-lock-");
+  mkdirSync(join(dir, ".distro-source-operation.lock"));
+  writeFileSync(join(dir, ".distro-source-recovery.json"), "{}");
+  assert.throws(() => recoverSource(dir), /operation lock exists/);
+  assert.equal(readFileSync(join(dir, ".distro-source-recovery.json"), "utf8"), "{}");
+});
+
+it("rejects fork IDs that cannot form semver build identifiers", async () => {
+  const { sourceSchema } = await import("../src/schemas/sources.ts");
+  const base = { repo: "/tmp/repo", ref: "main", kind: "claude-plugin", upstream: { repo: "/tmp/upstream" }, fork: { upstreamVersion: "1.3.2", revision: 1 } };
+  for (const id of ["bad_id", "bad..id", "bad."]) assert.equal(sourceSchema.safeParse({ ...base, id }).success, false, id);
+  assert.equal(sourceSchema.safeParse({ ...base, id: "good.fork-1" }).success, true);
 });

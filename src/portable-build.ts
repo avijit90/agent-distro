@@ -161,7 +161,7 @@ export function planPortable(source: SourceResult, pkg: Package, target: "openco
         // need target-specific semantics and stay explicitly unsupported.
         if (meta && Object.keys(meta).every((k) => k === "description") &&
             (meta.description === undefined || typeof meta.description === "string") &&
-            !/(?:\$\{|\$[0-9@]|!`|@[\w./-]|\]\([^#])/m.test(body)) {
+            !/(?:\$\{|\$[0-9@]|\$ARGUMENTS\[|!`|@[\w./-]|\]\([^#])/m.test(body)) {
           if (target === "pi") body = body.replaceAll("$ARGUMENTS", "$@");
           add(`${target === "pi" ? "prompts" : "commands"}/${name(e.name)}.md`, `${Object.keys(meta).length ? `---\n${stringify(meta)}---\n` : ""}${body}`);
           hasPrompts ||= target === "pi";

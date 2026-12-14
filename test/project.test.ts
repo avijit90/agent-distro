@@ -48,3 +48,18 @@ test("duplicate and unsupported plans fail before installation", () => {
   for (const repo of ["./repo", "../repo", "/tmp/repo", "file:///tmp/repo", "repo", "github:../repo"]) assert.equal(isPortableRepository(repo), false, repo);
   for (const repo of ["owner/repo", "github:owner/repo", "https://github.com/owner/repo.git", "ssh://git@github.com/owner/repo.git", "git@github.com:owner/repo.git"]) assert.equal(isPortableRepository(repo), true, repo);
 });
+
+test("mapped commands pass project preflight and sync into the OpenCode project", () => {
+  isolateCache(); process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = "1";
+  try {
+    const repo = makeRepo({ ".claude-plugin/plugin.json": JSON.stringify({ name: "fixture" }), "commands/go.md": "---\ndescription: Go\n---\nReview $ARGUMENTS\n" });
+    const commit = repo.commit("pin"); const root = tmp(); const catalog = join(root, "catalog"), project = join(root, "project");
+    mkdirSync(catalog); mkdirSync(project);
+    writeFileSync(join(project, "installs.yaml"), JSON.stringify({ version: 1, installs: [{ source: "fixture", name: "fixture", ref: "main", target: "opencode" }] }));
+    writeFileSync(join(catalog, "sources.yaml"), JSON.stringify({ version: 1, sources: [{ id: "fixture", repo: repo.url, kind: "claude-plugin", ref: "main" }] }));
+    writeFileSync(join(catalog, "sources.lock"), serializeLock({ version: 1, locked: [{ source: "fixture", repo: repo.url, ref: "main", refKind: "branch", commit }] }));
+    projectLock(catalog, project);
+    assert.equal(syncProject(project).ok, true);
+    assert.match(readFileSync(join(project, ".opencode/commands/go.md"), "utf8"), /Review \$ARGUMENTS/);
+  } finally { delete process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; }
+});

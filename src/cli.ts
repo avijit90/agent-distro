@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
-import { addSource, bumpSource, outdatedSource, recoverSource } from "./source-management.ts";
+import { addSource, bumpSource, outdatedSource, recoverSource, withSourceLock } from "./source-management.ts";
 import { projectLock, syncProject } from "./project.ts";
 import { buildFromDir, summarize } from "./catalog.ts";
 import { ConfigError, loadLock, loadSources, serializeLock, writeLock } from "./config.ts";
@@ -177,6 +177,9 @@ function cmdNative(dir: string, args: Args, json: boolean): number {
 }
 
 function cmdLock(dir: string, args: Args, json: boolean): number {
+  return withSourceLock(dir, () => cmdLockUnlocked(dir, args, json));
+}
+function cmdLockUnlocked(dir: string, args: Args, json: boolean): number {
   const sources = loadSources(dir);
   const fresh = buildLock(sources);
   if (args.flags.has("check")) {

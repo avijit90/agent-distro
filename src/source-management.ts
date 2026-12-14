@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
@@ -46,7 +46,7 @@ function writeSource(dir: string, source: Source, action: "add" | "bump", lock: 
     atomicReplace(lockPath, after.lock);
     rmSync(journal);
   } catch (error) {
-    try { recoverSource(dir); } catch { /* Keep the journal for explicit recovery. */ }
+    try { recoverSourceUnlocked(dir); } catch { /* Keep the journal for explicit recovery. */ }
     throw error;
   }
 }
@@ -59,7 +59,7 @@ function atomicReplace(path: string, content: string): void {
 }
 
 /** Restore pre-update files only when neither has been edited independently. */
-export function recoverSource(dir: string): void {
+function recoverSourceUnlocked(dir: string): void {
   const journal = join(dir, ".distro-source-recovery.json");
   if (!existsSync(journal)) throw new ConfigError("no unfinished source update");
   const record = JSON.parse(readFileSync(journal, "utf8")) as { before: { sources: string; lock: string | null }; after: { sources: string; lock: string } };
@@ -74,7 +74,7 @@ export function recoverSource(dir: string): void {
   rmSync(journal);
 }
 
-export function addSource(dir: string, candidate: unknown): { source: Source; locked: LockEntry } {
+function addSourceUnlocked(dir: string, candidate: unknown): { source: Source; locked: LockEntry } {
   const expected = snapshot(dir);
   const current = loadSources(dir);
   const parsed = sourcesFileSchema.safeParse({ version: 1, sources: [...current.sources, candidate] });
@@ -92,7 +92,7 @@ export function addSource(dir: string, candidate: unknown): { source: Source; lo
   return { source, locked };
 }
 
-export function bumpSource(dir: string, id: string, ref: string, allowMovedTags = false, forkRevision?: number): { source: Source; locked: LockEntry } {
+function bumpSourceUnlocked(dir: string, id: string, ref: string, allowMovedTags = false, forkRevision?: number): { source: Source; locked: LockEntry } {
   const expected = snapshot(dir);
   const current = loadSources(dir);
   const old = current.sources.find((s) => s.id === id);
@@ -116,6 +116,18 @@ export function bumpSource(dir: string, id: string, ref: string, allowMovedTags 
   writeSource(dir, source, "bump", next, expected);
   return { source, locked };
 }
+
+// A persistent lock intentionally requires manual inspection after a crashed process.
+// Recovery must never run while another source update is between its two writes.
+export function withSourceLock<T>(dir: string, fn: () => T): T {
+  const path = join(dir, ".distro-source-operation.lock");
+  try { mkdirSync(path, { mode: 0o700 }); }
+  catch { throw new ConfigError(`source operation lock exists: ${path}; if no operation is running, inspect and remove it before recovery`); }
+  try { return fn(); } finally { rmSync(path, { recursive: true, force: true }); }
+}
+export function recoverSource(dir: string): void { return withSourceLock(dir, () => recoverSourceUnlocked(dir)); }
+export function addSource(dir: string, candidate: unknown): { source: Source; locked: LockEntry } { return withSourceLock(dir, () => addSourceUnlocked(dir, candidate)); }
+export function bumpSource(dir: string, id: string, ref: string, allowMovedTags = false, forkRevision?: number): { source: Source; locked: LockEntry } { return withSourceLock(dir, () => bumpSourceUnlocked(dir, id, ref, allowMovedTags, forkRevision)); }
 
 export function outdatedSource(dir: string, id: string) {
   const source = loadSources(dir).sources.find((s) => s.id === id);
