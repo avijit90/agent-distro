@@ -74,7 +74,9 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
           const content = isAgent ? Buffer.from(file.content.toString("utf8").replaceAll(`${ROOT}/`, `${relativeRoot}/`)) : file.content;
           write(join(targetRoot, file.path), content, file.mode);
         }
-        targets[target] = { available: true, path: target, unsupported: plan.unsupported, configuration: plan.configuration, configurationRootToken: ROOT };
+        const metadata = { unsupported: plan.unsupported, configuration: plan.configuration, configurationRootToken: ROOT };
+        write(join(targetRoot, ".agent-distro-release.json"), json(metadata));
+        targets[target] = { available: true, path: target, ...metadata };
       }
       // Hex encoding makes every legal catalog slug and version a safe Git ref component.
       const encode = (value: string) => Buffer.from(value, "utf8").toString("hex");

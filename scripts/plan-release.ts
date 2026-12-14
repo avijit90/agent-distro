@@ -6,7 +6,9 @@ import { planTags } from "../src/release-plan.ts";
 
 // This planner writes Git objects only. It never creates refs, pushes, or dispatches workflows.
 const [releasePath, ...extra] = process.argv.slice(2);
-if (!releasePath || extra.length) throw new Error("Usage: npm run release:plan -- <release-output-dir>");
+const execute = extra.length === 1 && extra[0] === "--execute";
+if (!releasePath || (extra.length && !execute)) throw new Error("Usage: npm run release:plan -- <release-output-dir> [--execute]");
+if (execute && process.env.DISTRO_RELEASE_PUBLISH !== "1") throw new Error("publication requires DISTRO_RELEASE_PUBLISH=1");
 const root = resolve(releasePath);
 const data = JSON.parse(readFileSync(join(root, "release.json"), "utf8")) as { packages: { path: string; tag: string; targets: Record<string, { available: boolean; path?: string }> }[] };
 if (!Array.isArray(data.packages)) throw new Error("invalid release manifest");
@@ -37,7 +39,7 @@ function treeAt(dir: string): string {
       const packageRoot = resolve(root, pkg.path, target);
       if (!packageRoot.startsWith(root + sep)) throw new Error("invalid package path");
       const tree = treeAt(packageRoot);
-      const tag = `${pkg.tag}/${target}`;
+      const tag = `${pkg.tag}/${target}/${tree}`;
       const commit = git(["commit-tree", tree], `agent-distro package ${tag}\n`);
       const ref = `refs/tags/${tag}`;
       if (desired[ref] && desired[ref] !== commit) throw new Error(`duplicate tag: ${ref}`);
@@ -48,5 +50,20 @@ function treeAt(dir: string): string {
   for (const line of git(["ls-remote", "--refs", "origin", "refs/tags/package/*"]).split("\n").filter(Boolean)) {
     const [oid, ref] = line.split(/\s+/); if (oid && ref) existing[ref] = oid;
   }
-  process.stdout.write(`${JSON.stringify({ ok: true, ...planTags(desired, existing) }, null, 2)}\n`);
+  const tags = planTags(desired, existing);
+  const branchRef = "refs/heads/releases";
+  const remoteBranch = git(["ls-remote", "--refs", "origin", branchRef]).split(/\s+/)[0] || "";
+  if (remoteBranch && !/^[0-9a-f]{40}$/.test(remoteBranch)) throw new Error("invalid remote release branch");
+  if (remoteBranch) git(["fetch", "--no-tags", "origin", remoteBranch]);
+  const tree = treeAt(root);
+  const previousTree = remoteBranch ? git(["rev-parse", `${remoteBranch}^{tree}`]) : "";
+  const branchCommit = tree === previousTree ? remoteBranch : git(["commit-tree", tree, ...(remoteBranch ? ["-p", remoteBranch] : [])], "agent-distro generated release tree\n");
+  const branchChanged = branchCommit !== remoteBranch;
+  // A single atomic push prevents a partial branch/tag publication. The lease
+  // refuses a concurrent branch update; immutable tag creation is non-forced.
+  if (execute && (branchChanged || tags.create.length)) {
+    const refspecs = [...(branchChanged ? [`${branchCommit}:${branchRef}`] : []), ...tags.create.map(({ ref, commit }) => `${commit}:${ref}`)];
+    git(["push", "--atomic", ...(branchChanged ? [`--force-with-lease=${branchRef}:${remoteBranch}`] : []), "origin", ...refspecs]);
+  }
+  process.stdout.write(`${JSON.stringify({ ok: true, mode: execute ? "published" : "preview", branch: { ref: branchRef, previous: remoteBranch || null, commit: branchCommit, changed: branchChanged }, ...tags }, null, 2)}\n`);
 }

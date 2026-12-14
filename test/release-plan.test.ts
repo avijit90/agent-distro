@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { planTags } from "../src/release-plan.ts";
-const ref = `refs/tags/package/61/62/63/${"1".repeat(40)}/pi`;
+const ref = `refs/tags/package/61/62/63/${"1".repeat(40)}/pi/${"4".repeat(40)}`;
 const oid = "2".repeat(40);
 test("publication planning is idempotent and refuses changed tags", () => {
   assert.deepEqual(planTags({ [ref]: oid }, {}), { create: [{ ref, commit: oid }], unchanged: [] });
@@ -42,6 +42,10 @@ test("planner ignores repository clean filters and line-ending settings", async 
     const replay = JSON.parse(run(repo, process.execPath, [script, output]));
     assert.equal(replay.create.length, 0);
     assert.equal(replay.unchanged[0].ref, item.ref);
+    writeFileSync(join(output, identity, "pi", "package.json"), '{"name":"changed"}\n');
+    const changed = JSON.parse(run(repo, process.execPath, [script, output]));
+    assert.equal(changed.create.length, 1);
+    assert.notEqual(changed.create[0].ref, item.ref);
     assert.equal(JSON.parse(readFileSync(join(output, "release.json"), "utf8")).packages.length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

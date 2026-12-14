@@ -15,8 +15,7 @@ needed by the host. Configuration paths use the explicit
 absolute installed package path before applying configuration. OpenCode agent
 links are relative to their generated files.
 
-This is a build preview, not a publisher. There is no release branch workflow,
-ref update or direct native installation guarantee yet.
+This is a build preview. There is no automatic publishing workflow or direct native installation guarantee yet.
 In particular, configuration contributions require an installer, and current
 hook/command behavior inherits the portable builders' current limitations.
 Gemini and agy are outside this preview. Do not advertise its output as a
@@ -27,9 +26,14 @@ are complete.
 commit objects for each available package target and compares their intended refs with `origin`.
 It lists new and unchanged tags and refuses an existing tag with different
 content. Package tag identity components are UTF-8 hex encoded to accommodate valid
-catalog names that are not valid Git ref components. Each target tag points at its target layout as the Git root, including the Pi
-package manifest and native marketplace manifests. The planner writes Git
-objects but never refs. The `release preview` CI workflow runs these two steps
-on pull requests and pushes to main with read-only repository permissions. It
-is deliberately not a publishing workflow; branch updates and atomic push
-still require implementation and review.
+catalog names that are not valid Git ref components. Each target tag includes the generated tree object ID, so builder changes cannot
+move an existing tag. Each points at its target layout as the Git root, including the Pi
+package manifest and native marketplace manifests. Portable roots also include
+`.agent-distro-release.json` with unsupported components and configuration templates. The planner writes Git objects but never refs by default. The `release preview` CI workflow runs these two steps
+on pull requests and pushes to main with read-only repository permissions. It is deliberately not a publishing workflow. After explicit authorization,
+`DISTRO_RELEASE_PUBLISH=1 npm run release:plan -- <output-dir> --execute`
+can perform one atomic push of the generated `releases` branch and new target
+tags. The branch update is based on the observed remote tip and uses a lease;
+existing conflicting tags cause refusal. This publishing path has not been
+executed or tested against a remote service and must be independently reviewed
+before use. The CI workflow never invokes it.
