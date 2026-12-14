@@ -2,10 +2,10 @@ import React, { useState } from "react";
 import { render, Text, useApp, useInput } from "ink";
 import { resolve } from "node:path";
 import { buildFromDir } from "./catalog.ts";
-import { install, uninstall, status, support, type Options, type Target, type Scope } from "./native.ts";
+import { INSTALLED_TARGETS, install, uninstall, status, support, type Options, type Target, type Scope } from "./native.ts";
 import type { Catalog, Package, SourceResult } from "./schemas/catalog.ts";
 
-export const targets = [{ id: "claude-code", available: true }, { id: "codex", available: true }, { id: "opencode", available: false }, { id: "pi", available: false }] as const;
+export const targets = (["claude-code", "codex", "opencode", "pi", "gemini", "agy"] as const).map((id) => ({ id, available: (INSTALLED_TARGETS as readonly string[]).includes(id) }));
 type Entry = { source: SourceResult; pkg: Package };
 type Operations = { install: typeof install; uninstall: typeof uninstall; status: typeof status; support: typeof support };
 export const nativeOperations: Operations = { install, uninstall, status, support };
@@ -40,9 +40,9 @@ export class TuiController {
   options(target = targets[this.target]!.id, scope = this.scope): Options {
     const entry = this.entry;
     if (!entry) throw new Error("Select a package first");
-    if (target !== "claude-code" && target !== "codex") throw new Error(`${target} is not supported yet`);
+    if (!(INSTALLED_TARGETS as readonly string[]).includes(target)) throw new Error(`${target} is not supported yet`);
     if (scope === "project" && !this.project.trim()) throw new Error("Project path is required");
-    return { dir: this.dir, source: entry.source.id, name: entry.pkg.name, ref: entry.source.ref, target, scope, project: resolve(this.project) };
+    return { dir: this.dir, source: entry.source.id, name: entry.pkg.name, ref: entry.source.ref, target: target as Target, scope, project: resolve(this.project) };
   }
   refresh(): void {
     this.grid = targets.flatMap(t => (["user", "project"] as const).map(scope => {
@@ -53,13 +53,23 @@ export class TuiController {
   }
   act(action: "install" | "uninstall"): void {
     this.message = "";
-    try { const result = this.ops[action](this.options()); this.message = `${action} succeeded: ${JSON.stringify(result)}`; }
+    try {
+      const options = this.options();
+      if (action === "install") {
+        const capability = this.ops.support(this.entry!.source, this.entry!.pkg, options.target);
+        if (!capability.supported) throw new Error(capability.reason ?? "unsupported package/target combination");
+      }
+      const result = this.ops[action](options);
+      const receipt = "receipt" in result ? result.receipt : result.removed;
+      this.message = `${action} succeeded: ${receipt.name}@${receipt.version} for ${options.target} (${options.scope})`;
+      if ("dropped" in result && result.dropped.length) this.message += `\nUnavailable components: ${result.dropped.join(", ")}`;
+    }
     catch (e) { this.message = `Error: ${(e as Error).message}`; }
   }
   back(): void {
     this.message = "";
     if (this.editing) { this.editing = false; return; }
-    if (this.screen === "form" || this.screen === "installed") this.screen = "versions";
+    if (this.screen === "form" || this.screen === "installed") { this.screen = "versions"; this.cursor = this.version; }
     else if (this.screen === "versions") { this.screen = "catalog"; this.cursor = this.selected; }
   }
   key(input: string, key: { upArrow?: boolean; downArrow?: boolean; leftArrow?: boolean; rightArrow?: boolean; return?: boolean; escape?: boolean; backspace?: boolean; delete?: boolean }): void {
