@@ -114,7 +114,14 @@ export function planPortable(source: SourceResult, pkg: Package, target: "openco
   for (const mcp of pkg.components.mcp) {
     name(mcp.name);
     if (realpath(tree, safePath(mcp.path)).ok) copy(mcp.path, `resources/mcp/${mcp.name}`);
-    const cfg = object(mcp.config);
+    let cfg = object(mcp.config);
+    if (!cfg && mcp.entry) {
+      const entry = realpath(tree, safePath(mcp.entry));
+      if (entry.ok && entry.entry.type === "file") {
+        const doc = object(parse(tree.read(entry.path).toString("utf8")));
+        cfg = object(doc?.config) ?? (doc && (doc.command || doc.url || doc.mcpServers) ? doc : undefined);
+      }
+    }
     if (!cfg) { unsupported.push(`undecided mcp:${mcp.name}`); continue; }
     const entries = object(cfg.mcpServers) ?? { [mcp.name]: cfg };
     for (const [server, raw] of Object.entries(entries)) {
