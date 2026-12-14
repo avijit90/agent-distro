@@ -11,6 +11,7 @@ import { buildLock, diffLock } from "./lock.ts";
 import { CatalogError } from "./catalog.ts";
 import { join } from "node:path";
 import { INSTALLED_TARGETS, support, install, select, status, uninstall, type Options, type Scope, type Target } from "./native.ts";
+import { startTui } from "./tui.ts";
 
 interface Args {
   command?: string;
@@ -51,6 +52,7 @@ Usage: distro <command> [flags]
 Commands:
   project-lock  Pin project installs from the catalog
   sync       Apply project installs.lock (--dry-run to preview)
+  tui        Browse and manage packages interactively
   list       List locked packages and target capabilities
   show       Show one package (--source and --ref select its source)
   install    Install a package for Claude Code, Codex, OpenCode or Pi
@@ -98,7 +100,7 @@ export function run(argv: string[]): number {
   }
   if (!args.command || args.flags.has("help") || args.command === "help") {
     const ok = Boolean(args.command || args.flags.has("help"));
-    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate", "list", "show", "install", "uninstall", "status", "project-lock", "sync"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
+    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate", "list", "show", "install", "uninstall", "status", "project-lock", "sync", "tui"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
     else process.stdout.write(HELP);
     return args.command || args.flags.has("help") ? 0 : 2;
   }
@@ -108,6 +110,9 @@ export function run(argv: string[]): number {
     switch (args.command) {
       case "project-lock": { const result = projectLock(dir, resolve(String(args.flags.get("project") ?? "."))); emit(json, { ok: true, command: args.command, result }, [JSON.stringify(result)]); return 0; }
       case "sync": { const result = syncProject(resolve(String(args.flags.get("project") ?? ".")), args.flags.has("dry-run")); emit(json, { command: args.command, ...result }, [JSON.stringify(result, null, 2)]); return result.ok ? 0 : 1; }
+      case "tui":
+        if (json) throw new UsageError("tui requires an interactive terminal and does not support --json");
+        startTui(dir); return 0;
       case "list": return cmdList(dir, args, json);
       case "show": case "install": case "uninstall": case "status": return cmdNative(dir, args, json);
       case "lock": return cmdLock(dir, args, json);
