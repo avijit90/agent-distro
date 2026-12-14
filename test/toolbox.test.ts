@@ -16,7 +16,7 @@ import type { Source } from "../src/schemas/sources.ts";
 
 const COMMIT = "9e2a81dffabde655f5b69aca3c649e9bfe8e2306";
 const CONVERTED = "f5e42baa7dbe4f8c049e90b3cfb6d37f6440e21f";
-const source = sourcesFileSchema.parse(parse(readFileSync(join(ROOT, "sources.yaml"), "utf8"))).sources.find((s) => s.id === "agent-toolbox")!;
+const source = { ...sourcesFileSchema.parse(parse(readFileSync(join(ROOT, "sources.yaml"), "utf8"))).sources.find((s) => s.id === "agent-toolbox")!, ref: COMMIT };
 
 function toolboxCatalog() {
   const lock = { version: 1 as const, locked: [{ source: "agent-toolbox", repo: source.repo, ref: COMMIT, refKind: "commit" as const, commit: COMMIT }] };

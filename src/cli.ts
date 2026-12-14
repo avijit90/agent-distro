@@ -9,6 +9,7 @@ import { extraKindsIn, seedMissingKinds, validateExtras, validateKinds, writeExt
 import { buildLock, diffLock } from "./lock.ts";
 import { CatalogError } from "./catalog.ts";
 import { join } from "node:path";
+import { support, install, select, status, uninstall, type Options, type Scope, type Target } from "./native.ts";
 
 interface Args {
   command?: string;
@@ -16,7 +17,7 @@ interface Args {
   positionals: string[];
 }
 
-const VALUE_FLAGS = new Set(["dir", "source", "ref"]);
+const VALUE_FLAGS = new Set(["dir", "source", "ref", "target", "scope", "project"]);
 const BOOL_FLAGS = new Set(["json", "check", "write", "help", "version", "allow-moved-tags"]);
 
 export function parseArgs(argv: string[]): Args {
@@ -47,6 +48,11 @@ const HELP = `distro: one marketplace and installer for coding-agent extensions 
 Usage: distro <command> [flags]
 
 Commands:
+  list       List locked packages and target capabilities
+  show       Show one package (--source and --ref select its source)
+  install    Install a package through Claude Code or Codex
+  uninstall  Uninstall an owned package at the selected scope
+  status     Compare ownership receipts with native plugin listings
   lock       Resolve every ref in sources.yaml to a commit and write sources.lock
                --check   resolve again and fail if sources.lock would change
                --allow-moved-tags   explicitly accept a changed release tag
@@ -58,6 +64,9 @@ Commands:
 
 Global flags:
   --dir <path>   folder holding sources.yaml (default: current directory)
+  --target <claude-code|codex>  native client for install, uninstall and status
+  --scope <user|project>        activation scope (default: user)
+  --project <path>              project directory (default: current directory)
   --json         machine-readable output on stdout; every command supports it
   --help, --version
 `;
@@ -86,14 +95,16 @@ export function run(argv: string[]): number {
   }
   if (!args.command || args.flags.has("help") || args.command === "help") {
     const ok = Boolean(args.command || args.flags.has("help"));
-    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
+    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate", "list", "show", "install", "uninstall", "status"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
     else process.stdout.write(HELP);
     return args.command || args.flags.has("help") ? 0 : 2;
   }
   const dir = resolve(String(args.flags.get("dir") ?? "."));
   try {
-    if (args.positionals.length) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
+    if (args.positionals.length && !["show", "install", "uninstall", "status"].includes(args.command)) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
     switch (args.command) {
+      case "list": return cmdList(dir, args, json);
+      case "show": case "install": case "uninstall": case "status": return cmdNative(dir, args, json);
       case "lock": return cmdLock(dir, args, json);
       case "catalog": return cmdCatalog(dir, args, json);
       case "validate": return cmdValidate(dir, json);
@@ -107,6 +118,25 @@ export function run(argv: string[]): number {
     else process.stderr.write(`error (${code}): ${(e as Error).message}\n`);
     return e instanceof UsageError ? 2 : 1;
   }
+}
+
+function cmdList(dir: string, args: Args, json: boolean): number {
+  const catalog = buildFromDir(dir, { source: args.flags.get("source") as string | undefined, ref: args.flags.get("ref") as string | undefined });
+  const packages = catalog.sources.flatMap((source) => source.packages.map((pkg) => ({ source: source.id, ref: source.ref, commit: source.commit, name: pkg.name, version: pkg.version, builtVersion: pkg.builtVersion, support: { "claude-code": support(source, pkg, "claude-code"), codex: support(source, pkg, "codex") } })));
+  emit(json, { ok: catalog.ok, command: "list", packages }, packages.map((p) => `${p.source}/${p.name}@${p.ref} ${p.version ?? p.builtVersion} ${p.commit}`));
+  return catalog.ok ? 0 : 1;
+}
+
+function cmdNative(dir: string, args: Args, json: boolean): number {
+  if (args.positionals.length !== 1) throw new UsageError(`${args.command} requires one package name`);
+  const target = args.flags.get("target") ?? "claude-code";
+  const scope = args.flags.get("scope") ?? "user";
+  if (target !== "claude-code" && target !== "codex") throw new UsageError("--target must be claude-code or codex");
+  if (scope !== "user" && scope !== "project") throw new UsageError("--scope must be user or project");
+  const o: Options = { dir, name: args.positionals[0]!, target: target as Target, scope: scope as Scope, project: resolve(String(args.flags.get("project") ?? ".")), source: args.flags.get("source") as string | undefined, ref: args.flags.get("ref") as string | undefined };
+  const result = args.command === "show" ? (() => { const selected = select(o); return { ...selected, support: { "claude-code": support(selected.source, selected.pkg, "claude-code"), codex: support(selected.source, selected.pkg, "codex") } }; })() : args.command === "install" ? install(o) : args.command === "uninstall" ? uninstall(o) : status(o);
+  emit(json, { ok: true, command: args.command, result }, [JSON.stringify(result, null, 2)]);
+  return 0;
 }
 
 function cmdLock(dir: string, args: Args, json: boolean): number {

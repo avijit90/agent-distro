@@ -10,5 +10,5 @@ sources:
     repo: avijit90/agent-toolbox
     kind: toolbox
     description: Portable components with a generated Claude Code adapter. Pinned to a commit; the manifests carry no version.
-    ref: 9e2a81dffabde655f5b69aca3c649e9bfe8e2306
+    ref: 2c82ae1fee2f99e364e6c97964f1746173b453db
     plugins: [standard-docs, authoring-kit, workspace-kit]

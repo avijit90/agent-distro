@@ -22,7 +22,7 @@ sources:
   - id: agent-toolbox
     repo: avijit90/agent-toolbox
     kind: toolbox
-    ref: 9e2a81dffabde655f5b69aca3c649e9bfe8e2306
+    ref: 2c82ae1fee2f99e364e6c97964f1746173b453db
     plugins: [standard-docs, authoring-kit, workspace-kit]
 ```
 

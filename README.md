@@ -6,13 +6,14 @@ See [docs/design.md](docs/design.md) for the whole plan and [docs/catalog.md](do
 
 ## Status
 
-**M1, the catalog, is implemented** (in review until its pull request merges). Nothing installs yet; building packages and installing them starts in M2.
+**M1 catalog and M2 native installer are under review.** The installer supports Claude Code and Codex at user and project scope. Live upstream acceptance is pending.
 
 | Milestone | State |
 |---|---|
 | M0 Research | done |
 | M1 Catalog | implemented: `sources.yaml` + `sources.lock`, the normalizer, the `kinds/` registry |
-| M2 to M8 | not started |
+| M2 Native installer | implemented; acceptance pending |
+| M3 to M8 | not started |
 
 What M1 does today:
 
@@ -24,7 +25,7 @@ What M1 does today:
 
 Sources catalogued now: every `mattpocock/skills` release tag from v1.2.3 to v1.3.2, and the three marketplace plugins of [`agent-toolbox`](https://github.com/avijit90/agent-toolbox) at a pinned commit.
 
-Targets other than Claude Code are not exercised by M1. Gemini CLI is not tested locally.
+See [docs/installer.md](docs/installer.md) for installation, scope, recovery, and supported components. Gemini CLI is not tested locally.
 
 ## Use
 
@@ -38,6 +39,11 @@ node dist/cli.js lock --check         # fail if the lock would change
 node dist/cli.js catalog              # normalize the locked sources and print a summary
 node dist/cli.js catalog --write      # also write extras/ and seed missing kinds/ files
 node dist/cli.js validate             # schema-check sources, lock, kinds and extras
+node dist/cli.js list --json
+node dist/cli.js show mattpocock-skills --source mattpocock-skills --ref v1.3.1 --json
+node dist/cli.js install mattpocock-skills --source mattpocock-skills --ref v1.3.1 --target codex --scope user
+node dist/cli.js status mattpocock-skills --target codex --scope user --json
+node dist/cli.js uninstall mattpocock-skills --target codex --scope user
 ```
 
 Every command takes `--json` for agents, and `--dir <path>` to point at another folder holding `sources.yaml`. `npm run distro -- <command>` runs the TypeScript source directly.
