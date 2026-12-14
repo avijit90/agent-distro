@@ -21,7 +21,7 @@ Scope tags:
 | **Rules** | U `~/.claude/CLAUDE.md` · P `CLAUDE.md`, `.claude/rules/` (D) | U `~/.codex/AGENTS.md` · P `AGENTS.md`, root to cwd (D) | U `~/.config/opencode/AGENTS.md` · P `AGENTS.md`; falls back to `CLAUDE.md` (D) | U `~/.gemini/GEMINI.md` · P `GEMINI.md`; `context.fileName` can add `AGENTS.md` (D) | U `~/.gemini/config/rules/*.md` · P `.agents/rules/*.md`, `AGENTS.md`; `trigger:` frontmatter required (D) | U `~/.pi/agent/AGENTS.md` · P `AGENTS.md` or `CLAUDE.md`, walked up (D) |
 | **Agents** | U `~/.claude/agents` · P `.claude/agents` (D) | U `~/.codex/agents/*.toml` · P `.codex/agents/*.toml` (D) | U `~/.config/opencode/agents` · P `.opencode/agents` (T) | U `~/.gemini/agents` · P `.gemini/agents` (D) | U `~/.gemini/config/agents` · P `.agents/agents` (D) | **None native.** Only through an extension (D) |
 | **Hooks (blocking)** | `settings.json` U/P; can block (D) | `hooks.json` U / trusted P; `PreToolUse` can deny (D) | **Code only:** JS plugin `tool.execute.before`; blocking not documented (?) | `settings.json` U/P; `BeforeTool` exit 2 or `deny` blocks (D) | `hooks.json` U/P; `PreToolUse` `deny`; a hook error fails open (D) | **Code only:** TS extension `tool_call` returns `{block:true}` (D) |
-| **Output styles** | Native U/P (D) | None. Nearest: `model_instructions_file`, `developer_instructions` (D) | None. Nearest: a primary agent prompt (D) | None documented | None documented | None. Nearest: `APPEND_SYSTEM.md` U/P (D) |
+| **Output styles** | Native U/P (D) | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported |
 
 ## Consequences for the design
 
@@ -31,7 +31,7 @@ Scope tags:
    - manual placement only in agy.
 2. **Version pinning** exists natively in Claude Code, Codex, OpenCode, Gemini and Pi. agy has none, so `distro` installs a versioned copy it built from a local path. Downgrading there means installing an older copy.
 3. **Hooks need generated code for OpenCode and Pi.** One portable hook script plus a small JS/TS wrapper for each of those two harnesses. The other four harnesses use config files.
-4. **Output styles have no equivalent outside Claude Code.** They're the first case for the "extras" mechanism: map to the nearest instruction file per harness, with the user's agreement.
+4. **Output styles are supported on Claude Code only.** Every other harness is `unsupported`: there is no equivalent to map to, and `distro` does not approximate one with an instruction file. Installing an output style into another target is refused.
 5. **Native passthrough of Claude plugins** works on Claude Code and Codex (T). agy can import them (D). Gemini, OpenCode and Pi need conversion.
 
 ## Sources
