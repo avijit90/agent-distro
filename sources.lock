@@ -26,7 +26,7 @@ locked:
     tagObject: 835450ef244ab7335f75d95b83e7d979eae22a6d
     repo: mattpocock/skills
   - source: agent-toolbox
-    ref: 9e2a81dffabde655f5b69aca3c649e9bfe8e2306
+    ref: 2c82ae1fee2f99e364e6c97964f1746173b453db
     refKind: commit
-    commit: 9e2a81dffabde655f5b69aca3c649e9bfe8e2306
+    commit: 2c82ae1fee2f99e364e6c97964f1746173b453db
     repo: avijit90/agent-toolbox

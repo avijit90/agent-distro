@@ -15,6 +15,7 @@ const SNAPSHOT_BY_COMMIT: Record<string, string> = {
   "984a2c023c9fb42bb6ea40c70a652284a109dc05": "mattpocock-skills-v1.3.0",
   "6acc160e4e0cd062dbbbd7a1b26ae92855edf07e": "mattpocock-skills-v1.2.3",
   "9e2a81dffabde655f5b69aca3c649e9bfe8e2306": "agent-toolbox-9e2a81d",
+  "2c82ae1fee2f99e364e6c97964f1746173b453db": "agent-toolbox-2c82ae1",
 };
 
 describe("the committed catalog configuration", () => {
