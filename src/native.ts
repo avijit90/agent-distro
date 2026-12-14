@@ -283,9 +283,11 @@ export function install(o: Options) {
   if (!capability.supported) throw new Error(`${capability.reason}; ${dropped.join(", ")}`);
   return locked(o.target, (state, journal) => {
     if (o.target === "codex" && project) requireTrust(project);
-    const marketplace = `distro-${createHash("sha256").update(`${source.id}\0${pkg.name}`).digest("hex").slice(0, 16)}`;
+    const previous = state.receipts.find((r) => r.source === source.id && same(r, o, project));
+    // Existing receipts retain their marketplace identity; shared legacy pins stay protected.
+    const marketplace = previous?.marketplace ?? `distro-${createHash("sha256").update(`${source.id}\0${pkg.name}\0${o.scope}\0${project ?? ""}`).digest("hex").slice(0, 16)}`;
     const id = `${pkg.name}@${marketplace}`; const cwd = project ?? home(o.target);
-    const related = state.receipts.filter((r) => r.id === id); const previous = related.find((r) => same(r, o, project));
+    const related = state.receipts.filter((r) => r.id === id);
     for (const r of related) checkBuild(r);
     if (related.some((r) => r.commit !== source.commit && r !== previous)) throw new Error(`shared marketplace ${marketplace} is pinned by another scope`);
     const native = listing(o.target, cwd); const knownMarkets = marketplaces(o.target, cwd); const market = knownMarkets.find((m) => m.name === marketplace);

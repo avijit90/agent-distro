@@ -148,7 +148,6 @@ export function installPi(o: PiOptions, selected: { source: SourceResult; pkg: P
     const related = state.receipts.filter((r) => r.source === source.id && r.name === pkg.name), previous = related.find((r) => same(r, o));
     for (const r of related) if (!packageIntact(r)) throw new Error(`owned Pi package was edited: ${r.build}`);
     if (previous && !statusPi(o).receipts.find((r) => r.build === previous.build)?.active) throw new Error("native Pi state drift; reconcile before changing it");
-    if (related.some((r) => r !== previous && r.commit !== source.commit)) throw new Error("another scope owns a conflicting Pi package pin");
     if (previous?.commit === source.commit) return { receipt: previous, dropped: previous.unsupported };
     const tree = openTree(source.repo, source.commit), id = createHash("sha256").update(`${source.id}\0${pkg.name}`).digest("hex").slice(0, 16);
     const shared = related.find((r) => r.commit === source.commit);

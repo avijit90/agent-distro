@@ -34,7 +34,7 @@ test("Pi project install refuses missing trust before creating installer state",
 
 test("native Pi package lifecycle preserves unrelated MCP/rules and refuses drift", { skip: process.env.DISTRO_PI_TESTS !== "1", timeout: 180000 }, () => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "distro-pi-native-")));
-  const project = join(temp, "project"), agent = join(temp, "agent"); mkdirSync(project); mkdirSync(agent);
+  const project = join(temp, "project"), projectB = join(temp, "project-b"), agent = join(temp, "agent"); mkdirSync(project); mkdirSync(projectB); mkdirSync(agent);
   const original = Object.fromEntries(["PI_CODING_AGENT_DIR", "PI_OFFLINE", "DISTRO_CACHE_DIR"].map((key) => [key, process.env[key]]));
   process.env.PI_CODING_AGENT_DIR = agent; process.env.PI_OFFLINE = "1"; process.env.DISTRO_CACHE_DIR = join(temp, "cache");
   const server = `import json,sys\nfor line in sys.stdin:\n r=json.loads(line)\n if 'id' not in r: continue\n method=r.get('method')\n if method=='initialize': result={'protocolVersion':r.get('params',{}).get('protocolVersion','2025-06-18'),'capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'1'}}\n elif method=='tools/list': result={'tools':[{'name':'marker','description':'Read a fixed fixture marker','inputSchema':{'type':'object','properties':{}}}]}\n elif method=='tools/call': result={'content':[{'type':'text','text':'PI_MCP_MARKER'}]}\n else: result={}\n print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)\n`;
@@ -52,10 +52,28 @@ test("native Pi package lifecycle preserves unrelated MCP/rules and refuses drif
     assert.ok(!result.diagnostics.some((d) => d.severity === "error"));
     return { source: result, pkg: result.packages[0]! };
   };
-  writeFileSync(join(agent, "trust.json"), JSON.stringify({ [project]: true }));
+  writeFileSync(join(agent, "trust.json"), JSON.stringify({ [project]: true, [projectB]: true }));
   writeFileSync(join(agent, "settings.json"), JSON.stringify({ theme: "kept-theme" }));
   mkdirSync(join(project, ".pi")); writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ theme: "project-theme" }));
   try {
+    const user: PiOptions = { dir: temp, name: "probe", scope: "user", project };
+    const a: PiOptions = { ...user, scope: "project" };
+    const b: PiOptions = { ...a, project: projectB };
+    const u = installPi(user, select(second)).receipt;
+    const ar = installPi(a, select(first)).receipt;
+    const br = installPi(b, select(first)).receipt;
+    assert.notEqual(u.build, ar.build);
+    assert.equal(ar.build, br.build, "equal commits may share intact builds");
+    assert.equal(statusPi(user).receipts[0]!.active, true);
+    assert.equal(statusPi(a).receipts[0]!.active, true);
+    assert.equal(statusPi(b).receipts[0]!.active, true);
+    installPi(a, select(second));
+    assert.equal(statusPi(b).receipts[0]!.active, true);
+    assert.equal(statusPi(user).receipts[0]!.active, true);
+    uninstallPi(a);
+    assert.equal(statusPi(b).receipts[0]!.active, true);
+    assert.equal(statusPi(user).receipts[0]!.active, true);
+    uninstallPi(b); uninstallPi(user);
     for (const scope of ["user", "project"] as const) {
       const o: PiOptions = { dir: temp, name: "probe", scope, project };
       const mcpPath = join(scope === "user" ? agent : join(project, ".pi"), "mcp.json");
