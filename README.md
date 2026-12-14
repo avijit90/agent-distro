@@ -6,14 +6,18 @@ See [docs/design.md](docs/design.md) for the whole plan and [docs/catalog.md](do
 
 ## Status
 
-**M1 catalog and M2 native installer are under review.** The installer supports Claude Code and Codex at user and project scope. Live upstream acceptance is pending.
+**The catalog and four-client installer are implemented in open PRs.** Claude Code, Codex, OpenCode and Pi support user and project scope. Isolated upstream lifecycle checks cover installation, version changes, status and removal; those checks do not imply model-driven execution of every component. Project manifests and locks reproduce exact commits in another folder.
 
 | Milestone | State |
 |---|---|
 | M0 Research | done |
 | M1 Catalog | implemented: `sources.yaml` + `sources.lock`, the normalizer, the `kinds/` registry |
-| M2 Native installer | implemented; acceptance pending |
-| M3 to M8 | not started |
+| M2 Claude Code / Codex | implemented; isolated native lifecycle verified |
+| M3 OpenCode / Pi and project pins | implemented; isolated native lifecycle and copied-folder replay verified |
+| M4 Gemini / agy | runtime testing deferred; adapters not implemented |
+| M5 Hooks | native preflight evidence only; distribution adapters not implemented |
+| M6 TUI | implemented on a stacked PR; real PTY navigation and native actions verified |
+| M7 Forks / extras and M8 Release CI | pending |
 
 What M1 does today:
 
@@ -25,7 +29,7 @@ What M1 does today:
 
 Sources catalogued now: every `mattpocock/skills` release tag from v1.2.3 to v1.3.2, and the three marketplace plugins of [`agent-toolbox`](https://github.com/avijit90/agent-toolbox) at a pinned commit.
 
-See [docs/installer.md](docs/installer.md) for installation, scope, recovery, and supported components. Gemini CLI is not tested locally.
+See [docs/installer.md](docs/installer.md) for installation, scope, recovery and supported components, and [docs/project-pins.md](docs/project-pins.md) for portable folder pins. Gemini CLI and agy are not tested locally.
 
 ## Use
 
@@ -46,7 +50,18 @@ node dist/cli.js status mattpocock-skills --target codex --scope user --json
 node dist/cli.js uninstall mattpocock-skills --target codex --scope user
 ```
 
-Every command takes `--json` for agents, and `--dir <path>` to point at another folder holding `sources.yaml`. `npm run distro -- <command>` runs the TypeScript source directly.
+CLI commands take `--json` for agents. Catalog commands use `--dir <path>` to select a folder holding `sources.yaml`; project sync uses the selected project’s lock independently of that catalog. `npm run distro -- <command>` runs the TypeScript source directly.
+
+For a shared project setup, declare packages in `installs.yaml`, then:
+
+```sh
+node dist/cli.js project-lock --dir <catalog> --project <folder>
+# Commit installs.yaml and installs.lock in that project.
+node dist/cli.js sync --project <folder> --dry-run
+node dist/cli.js sync --project <folder>
+```
+
+Sync validates the complete selection before applying it and reports failures per package. It does not prune removed entries or roll back earlier successful entries. Native project trust must already be granted where required.
 
 ```sh
 npm run typecheck && npm test         # offline

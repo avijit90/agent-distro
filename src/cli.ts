@@ -44,7 +44,7 @@ export function parseArgs(argv: string[]): Args {
 
 class UsageError extends Error {}
 
-const HELP = `distro: one marketplace and installer for coding-agent extensions (M1: catalog)
+const HELP = `distro: one marketplace and installer for coding-agent extensions
 
 Usage: distro <command> [flags]
 
@@ -53,7 +53,7 @@ Commands:
   sync       Apply project installs.lock (--dry-run to preview)
   list       List locked packages and target capabilities
   show       Show one package (--source and --ref select its source)
-  install    Install a package through Claude Code or Codex
+  install    Install a package for Claude Code, Codex, OpenCode or Pi
   uninstall  Uninstall an owned package at the selected scope
   status     Compare ownership receipts with native plugin listings
   lock       Resolve every ref in sources.yaml to a commit and write sources.lock
