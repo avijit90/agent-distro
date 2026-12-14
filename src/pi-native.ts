@@ -197,8 +197,8 @@ export function uninstallPi(o: PiOptions) {
     save(journal, JSON.stringify({ operation: "uninstall", receipt, before: { mcp: mcp.before, rules: rulesBefore }, stage: "started", completed: [] }, null, 2));
     native(o, ["remove", receipt.build, ...(c.project ? ["-l"] : [])], journal);
     if (configured(o, receipt.build) !== undefined) throw new Error("native Pi package declaration remains after removal");
-    if (Object.keys(receipt.mcp.entries).length) { if (!mcp.next && receipt.mcp.created) rmSync(receipt.mcp.path); else save(receipt.mcp.path, mcp.next || "{}\n", mcp.before); }
-    if (receipt.rules) { const next = rulesBefore.replace(receipt.rules.block, ""); if (!next && receipt.rules.created) rmSync(receipt.rules.path); else save(receipt.rules.path, next, rulesBefore); }
+    if (Object.keys(receipt.mcp.entries).length) { if (!mcp.next && receipt.mcp.created) { assertSafePath(receipt.mcp.path); if (text(receipt.mcp.path) !== mcp.before) throw new Error("MCP configuration changed concurrently"); rmSync(receipt.mcp.path); } else save(receipt.mcp.path, mcp.next || "{}\n", mcp.before); }
+    if (receipt.rules) { const next = rulesBefore.replace(receipt.rules.block, ""); if (!next && receipt.rules.created) { assertSafePath(receipt.rules.path); if (text(receipt.rules.path) !== rulesBefore) throw new Error("rules changed concurrently"); rmSync(receipt.rules.path); } else save(receipt.rules.path, next, rulesBefore); }
     state.receipts = state.receipts.filter((r) => r !== receipt); save(join(c.base, "installed.json"), JSON.stringify(state, null, 2) + "\n"); rmSync(journal);
     if (!state.receipts.some((r) => r.build === receipt.build) && packageIntact(receipt)) rmSync(receipt.build, { recursive: true });
     return { removed: receipt };

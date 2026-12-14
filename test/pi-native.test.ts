@@ -109,3 +109,45 @@ test("native Pi package lifecycle preserves unrelated MCP/rules and refuses drif
     rmSync(temp, { recursive: true, force: true }); rmSync(repo.dir, { recursive: true, force: true });
   }
 });
+
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+test("Pi removal retains concurrent additions to distro-created files", { skip: process.env.DISTRO_PI_TESTS !== "1", timeout: 60000 }, () => {
+  for (const file of ["mcp.json", "AGENTS.md"]) {
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), "distro-pi-concurrent-")));
+    const agent = join(temp, "agent"); mkdirSync(agent);
+    const prior = process.env.PI_CODING_AGENT_DIR, priorCache = process.env.DISTRO_CACHE_DIR; process.env.PI_CODING_AGENT_DIR = agent; process.env.DISTRO_CACHE_DIR = join(temp, "cache");
+    const repo = makeRepo({
+      "components/plugins/probe/plugin.yaml": "name: probe\ncomponents:\n  - components/rules/policy\n  - components/mcp/demo\n",
+      "components/rules/policy/rules.md": "PI_RULE_MARKER\n",
+      "components/mcp/demo/mcp.yaml": JSON.stringify({ name: "demo", command: "fixture" }),
+    });
+    const commit = repo.commit("pin");
+    const source = normalizeSource({ id: "fixture", repo: repo.dir, ref: commit, kind: "toolbox" }, { source: "fixture", repo: repo.dir, ref: commit, refKind: "commit", commit }, openTree(repo.dir, commit));
+    const options: PiOptions = { dir: temp, project: temp, scope: "user", name: "probe" };
+    const original = childProcess.execFileSync;
+    try {
+      installPi(options, { source, pkg: source.packages[0]! });
+      let injected = false;
+      childProcess.execFileSync = ((command: any, args: any[], ...rest: any[]) => {
+        const result = (original as any)(command, args, ...rest);
+        if (command === "pi" && args[0] === "remove") {
+          injected = true;
+          const path = join(agent, file);
+          writeFileSync(path, file === "mcp.json" ? JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), unrelated: "keep-concurrent" }) : readFileSync(path, "utf8") + "keep-concurrent\n");
+        }
+        return result;
+      }) as typeof childProcess.execFileSync;
+      syncBuiltinESMExports();
+      assert.throws(() => uninstallPi(options), /changed concurrently/);
+      assert.equal(injected, true);
+      assert.match(readFileSync(join(agent, file), "utf8"), /keep-concurrent/);
+      assert.equal(existsSync(join(agent, "agent-distro/recovery.json")), true);
+    } finally {
+      childProcess.execFileSync = original; syncBuiltinESMExports();
+      if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior;
+      if (priorCache === undefined) delete process.env.DISTRO_CACHE_DIR; else process.env.DISTRO_CACHE_DIR = priorCache;
+      rmSync(temp, { recursive: true, force: true }); rmSync(repo.dir, { recursive: true, force: true });
+    }
+  }
+});

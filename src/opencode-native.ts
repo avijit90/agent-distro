@@ -13,11 +13,16 @@ interface Contribution { instructions: string[]; servers: Record<string, unknown
 export interface OpenCodeReceipt { source: string; name: string; ref: string; commit: string; version: string; files: Record<string, string>; configuration: Contribution; unsupported: string[] }
 interface State { version: 1; receipts: OpenCodeReceipt[] }
 function root(o: OpenCodeOptions): string { return resolve(o.scope === "project" ? join(realpathSync(o.project), ".opencode") : process.env.OPENCODE_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")); }
-function atomic(path: string, data: string): void {
+function atomic(path: string, data: string, expected?: string | null): void {
   assertSafePath(path); mkdirSync(dirname(path), { recursive: true });
   const mode = existsSync(path) ? lstatSync(path).mode & 0o777 : 0o600;
   const temp = `${path}.${randomUUID()}.tmp`;
-  try { writeFileSync(temp, data, { flag: "wx", mode }); renameSync(temp, path); } finally { rmSync(temp, { force: true }); }
+  try {
+    writeFileSync(temp, data, { flag: "wx", mode });
+    assertSafePath(path);
+    if (expected !== undefined && (existsSync(path) ? readFileSync(path, "utf8") : null) !== expected) throw new Error(`configuration changed concurrently: ${path}`);
+    renameSync(temp, path);
+  } finally { rmSync(temp, { force: true }); }
 }
 function stateAt(base: string): State {
   const path = join(base, ".distro", "installed.json"); assertSafePath(path);
@@ -99,7 +104,7 @@ export function installOpenCode(o: OpenCodeOptions, selected: { source: SourceRe
   const base = root(o); const { source, pkg } = selected; const plan = planPortable(source, pkg, "opencode", base);
   return locked(base, (state, journal) => {
     const found = matching(state, { ...o, source: source.id }); if (found.length > 1) throw new Error("ambiguous ownership receipt"); const previous = found[0];
-    const configFile = configPath(base), config = existsSync(configFile) ? readFileSync(configFile, "utf8") : "{}";
+    const configFile = configPath(base), configBefore = existsSync(configFile) ? readFileSync(configFile, "utf8") : null, config = configBefore ?? "{}";
     if (previous) verify(base, previous, config);
     const additions = contribution(plan.configuration); const nextConfig = editConfig(config, previous?.configuration ?? empty(), additions);
     const oldFiles = previous?.files ?? {};
@@ -114,7 +119,7 @@ export function installOpenCode(o: OpenCodeOptions, selected: { source: SourceRe
     atomic(journal, JSON.stringify({ operation: "install", previous, receipt, configFile, config, state, files: snapshots(base, oldFiles) }, null, 2));
     for (const path of Object.keys(oldFiles)) rmSync(ownedPath(base, path));
     for (const f of plan.files) writeOwnedFile(ownedPath(base, f.path), f.content, f.mode);
-    if (nextConfig !== config) atomic(configFile, nextConfig);
+    if (nextConfig !== config) atomic(configFile, nextConfig, configBefore);
     state.receipts = [...state.receipts.filter((r) => r !== previous), receipt]; atomic(join(base, ".distro", "installed.json"), JSON.stringify(state, null, 2) + "\n"); rmSync(journal);
     return { receipt, unsupported: plan.unsupported };
   });
@@ -122,11 +127,11 @@ export function installOpenCode(o: OpenCodeOptions, selected: { source: SourceRe
 export function uninstallOpenCode(o: OpenCodeOptions): { removed: OpenCodeReceipt } {
   const base = root(o); return locked(base, (state, journal) => {
     const found = matching(state, o); if (found.length !== 1) throw new Error(found.length ? "ambiguous receipt; specify --source" : "no matching ownership receipt");
-    const receipt = found[0]!; const configFile = configPath(base), config = existsSync(configFile) ? readFileSync(configFile, "utf8") : "{}";
+    const receipt = found[0]!; const configFile = configPath(base), configBefore = existsSync(configFile) ? readFileSync(configFile, "utf8") : null, config = configBefore ?? "{}";
     verify(base, receipt, config); const nextConfig = editConfig(config, receipt.configuration, empty());
     atomic(journal, JSON.stringify({ operation: "uninstall", receipt, configFile, config, state, files: snapshots(base, receipt.files) }, null, 2));
     for (const path of Object.keys(receipt.files)) rmSync(ownedPath(base, path));
-    if (nextConfig !== config) atomic(configFile, nextConfig);
+    if (nextConfig !== config) atomic(configFile, nextConfig, configBefore);
     state.receipts = state.receipts.filter((r) => r !== receipt); atomic(join(base, ".distro", "installed.json"), JSON.stringify(state, null, 2) + "\n"); rmSync(journal); return { removed: receipt };
   });
 }

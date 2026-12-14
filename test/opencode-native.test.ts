@@ -35,3 +35,32 @@ test("refuses unknown and edited files before mutation", () => {
   assert.equal(statusOpenCode(f.o).receipts[0]?.active, false); assert.throws(() => uninstallOpenCode(f.o), /edited/); assert.equal(readFileSync(path, "utf8"), "edited");
 });
 import { rmSync as requireRemove } from "node:fs";
+
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+test("concurrent OpenCode config edits survive install and uninstall", () => {
+  for (const action of ["install", "uninstall"] as const) {
+    const f = fixture(); mkdirSync(f.root);
+    const config = join(f.root, "opencode.json");
+    if (action === "uninstall") installOpenCode(f.o, f);
+    const original = fs.writeFileSync;
+    let injected = false;
+    fs.writeFileSync = ((...args: any[]) => {
+      (original as any)(...args);
+      if (!injected && String(args[0]).startsWith(config + ".") && String(args[0]).endsWith(".tmp")) {
+        injected = true;
+        original(config, '{"theme":"concurrent-user-edit"}\n');
+      }
+    }) as typeof fs.writeFileSync;
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => action === "install" ? installOpenCode(f.o, f) : uninstallOpenCode(f.o), /configuration changed concurrently/);
+      assert.equal(injected, true);
+      assert.match(readFileSync(config, "utf8"), /concurrent-user-edit/);
+      assert.equal(fs.existsSync(join(f.root, ".distro/recovery.json")), true);
+    } finally {
+      fs.writeFileSync = original; syncBuiltinESMExports();
+      requireRemove(f.project, { recursive: true, force: true }); requireRemove(f.repo.dir, { recursive: true, force: true });
+    }
+  }
+});

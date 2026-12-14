@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } f
 import { join } from "node:path";
 import { test } from "node:test";
 import { serializeLock } from "../src/config.ts";
-import { projectLock, syncProject } from "../src/project.ts";
+import { isPortableRepository, projectLock, syncProject } from "../src/project.ts";
 import { isolateCache, makeRepo, tmp } from "./helpers.ts";
 
 test("project lock is deterministic, portable from the catalog, and replays the immutable commit", () => {
@@ -42,4 +42,9 @@ test("duplicate and unsupported plans fail before installation", () => {
   item.target = "pi";
   writeFileSync(join(project, "installs.yaml"), JSON.stringify({ version: 1, installs: [item, item] }));
   assert.throws(() => syncProject(project), /duplicate or conflicting/);
+});
+
+ test("portable repositories follow Git normalization and exclude machine-local locations", () => {
+  for (const repo of ["./repo", "../repo", "/tmp/repo", "file:///tmp/repo", "repo", "github:../repo"]) assert.equal(isPortableRepository(repo), false, repo);
+  for (const repo of ["owner/repo", "github:owner/repo", "https://github.com/owner/repo.git", "ssh://git@github.com/owner/repo.git", "git@github.com:owner/repo.git"]) assert.equal(isPortableRepository(repo), true, repo);
 });

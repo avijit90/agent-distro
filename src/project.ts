@@ -6,6 +6,7 @@ import { stringify } from "yaml";
 import { z } from "zod";
 import { ConfigError, loadLock, loadSources, parseWith, serializeLock } from "./config.ts";
 import { install, select, support, INSTALLED_TARGETS, type Options } from "./native.ts";
+import { normalizeRepoUrl } from "./git.ts";
 import { sourceSchema, refsOf } from "./schemas/sources.ts";
 import { lockEntrySchema } from "./schemas/lock.ts";
 
@@ -35,8 +36,15 @@ function manifest(project: string) {
   const data = parseWith(manifestSchema, readRegular(join(project, "installs.yaml")), "installs.yaml");
   validateItems(data.installs); return data;
 }
+export function isPortableRepository(repo: string): boolean {
+  const normalized = normalizeRepoUrl(repo);
+  if (/^(?:https?|ssh|git):\/\//.test(normalized)) {
+    try { return Boolean(new URL(normalized).hostname); } catch { return false; }
+  }
+  return /^[^/@:]+@[^/:]+:.+$/.test(normalized);
+}
 function portableRepo(repo: string): void {
-  if ((!/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|(?:https?|ssh|git):\/\/[^/]+\/.+|[^/@:]+@[^/:]+:.+)$/.test(repo)) && process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS !== "1") throw new ConfigError("local repository paths are not portable; use a remote repository");
+  if (!isPortableRepository(repo) && process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS !== "1") throw new ConfigError("local repository paths are not portable; use a remote repository");
 }
 function atomic(path: string, text: string): void {
   try { if (!lstatSync(path).isFile()) throw new ConfigError(`refusing non-regular file: ${path}`); }
