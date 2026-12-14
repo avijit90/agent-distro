@@ -1,6 +1,6 @@
 # Support matrix: day-1 harnesses (checked 2026-12-14)
 
-Local native evidence uses Claude Code 2.1.328, Codex CLI 0.174.0, OpenCode 2.4.1 and Pi 1.8.0. Gemini CLI and agy are not tested locally. This matrix describes host capabilities; it does not mean every capability has a distro adapter.
+Local native evidence uses Claude Code 2.1.328, Codex CLI 0.174.0, OpenCode 1.19.5 and Pi 1.8.0. Earlier OpenCode preflight evidence used 2.4.1; its hook results are specific to that version. Gemini CLI and agy are not tested locally. This matrix describes host capabilities; it does not mean every capability has a distro adapter.
 
 Distro currently installs Claude Code, Codex, OpenCode and Pi packages at user/project scope. Native upstream lifecycle checks and copied-folder lock replay cover these four clients. Portable hooks, command mappings, Gemini/agy adapters and release publishing are not implemented. Model-driven component execution remains distinct from installation and native listing checks.
 
