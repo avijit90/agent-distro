@@ -17,46 +17,66 @@ test("Codex rejects an untrusted project before creating installer state", () =>
   } finally { if (prior === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prior; rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("native clients install, refuse conflicting pins, downgrade and uninstall", { skip: process.env.DISTRO_NATIVE_TESTS !== "1", timeout: 120000 }, () => {
+test("native clients isolate pins, detect drift and uninstall", { skip: process.env.DISTRO_NATIVE_TESTS !== "1", timeout: 120000 }, () => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "distro-native-")));
   const repo = makeRepo({ ".claude-plugin/marketplace.json": JSON.stringify({ name: "fixture", owner: { name: "test" }, plugins: [{ name: "fixture", source: "./" }] }), ".claude-plugin/plugin.json": JSON.stringify({ name: "fixture", version: "1.0.0" }), "skills/example/SKILL.md": "---\nname: example\ndescription: Example\n---\nHello\n" });
   const first = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo.dir, encoding: "utf8" }).trim();
   const second = repo.commit("second", { ".claude-plugin/plugin.json": JSON.stringify({ name: "fixture", version: "2.0.0" }) });
-  const config = join(temp, "catalog"); const project = join(temp, "project"); const codex = join(temp, "codex"); const claude = join(temp, "claude");
-  for (const p of [config, project, codex, claude]) mkdirSync(p, { recursive: true });
+  const config = join(temp, "catalog"); const project = join(temp, "project"); const projectB = join(temp, "project-b"); const codex = join(temp, "codex"); const claude = join(temp, "claude");
+  for (const p of [config, project, projectB, codex, claude]) mkdirSync(p, { recursive: true });
   execFileSync("git", ["init", "-q", project]);
   mkdirSync(join(project, ".codex"));
   writeFileSync(join(project, ".codex", "config.toml"), '# project note\nmodel = "kept"\n');
   writeFileSync(join(config, "sources.yaml"), JSON.stringify({ version: 1, sources: [{ id: "fixture", repo: repo.dir, kind: "claude-marketplace", refs: ["new", "old"] }] }));
   writeFileSync(join(config, "sources.lock"), serializeLock({ version: 1, locked: [{ source: "fixture", repo: repo.dir, ref: "new", refKind: "branch", commit: second }, { source: "fixture", repo: repo.dir, ref: "old", refKind: "branch", commit: first }] }));
-  writeFileSync(join(codex, "config.toml"), `# retained\nmodel = "example"\n[projects.${JSON.stringify(project)}]\ntrust_level = "trusted"\n`);
+  writeFileSync(join(codex, "config.toml"), `# retained\nmodel = "example"\n[projects.${JSON.stringify(project)}]\ntrust_level = "trusted"\n[projects.${JSON.stringify(projectB)}]\ntrust_level = "trusted"\n`);
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: temp, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude, DISTRO_CACHE_DIR: join(temp, "cache") };
-  function run(target: string, command: string, scope: string, ref = "new", fails = false): any {
-    const args = [join(ROOT, "src/cli.ts"), command, "fixture", "--dir", config, "--source", "fixture", "--ref", ref, "--target", target, "--scope", scope, "--project", project, "--json"];
-    try { const data = JSON.parse(execFileSync(process.execPath, args, { env, cwd: project, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })); if (fails) assert.fail("expected command to fail"); return data; }
+  function run(target: string, command: string, scope: string, ref = "new", fails = false, folder = project): any {
+    const args = [join(ROOT, "src/cli.ts"), command, "fixture", "--dir", config, "--source", "fixture", "--ref", ref, "--target", target, "--scope", scope, "--project", folder, "--json"];
+    try { const data = JSON.parse(execFileSync(process.execPath, args, { env, cwd: folder, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })); if (fails) assert.fail("expected command to fail"); return data; }
     catch (e) { if (!fails) throw e; const stdout = (e as { stdout?: string }).stdout ?? ""; return JSON.parse(stdout); }
   }
   try {
     for (const target of ["claude-code", "codex"]) {
       const installed = run(target, "install", "user").result.receipt;
       assert.equal(installed.version, "2.0.0");
+      // Simulate a pre-existing shared receipt: a conflicting change must stop
+      // before touching its marketplace, build, or native configuration.
+      const statePath = join(target === "codex" ? codex : claude, "agent-distro", "state.json");
+      const stateBefore = readFileSync(statePath, "utf8");
+      const legacyState = JSON.parse(stateBefore);
+      legacyState.receipts.push({ ...installed, scope: "project", project });
+      const sharedState = JSON.stringify(legacyState, null, 2) + "\n";
+      writeFileSync(statePath, sharedState);
+      assert.match(run(target, "install", "user", "old", true).error.message, /pinned by another scope/);
+      assert.equal(readFileSync(statePath, "utf8"), sharedState);
+      assert.equal(existsSync(installed.build), true);
+      writeFileSync(statePath, stateBefore);
       const manifest = join(installed.build, ".claude-plugin", "marketplace.json");
       const unchanged = readFileSync(manifest, "utf8"); writeFileSync(manifest, unchanged + " ");
       assert.match(run(target, "uninstall", "user", "new", true).error.message, /owned build was edited/);
       writeFileSync(manifest, unchanged);
-      assert.equal(run(target, "install", "project").result.receipt.version, "2.0.0");
+      const projectReceipt = run(target, "install", "project").result.receipt;
+      assert.notEqual(projectReceipt.id, installed.id);
+      const b = run(target, "install", "project", "old", false, projectB).result.receipt;
+      assert.notEqual(b.id, projectReceipt.id);
+      assert.equal(b.version, "1.0.0");
       if (target === "codex") {
         const file = join(project, ".codex", "config.toml");
         const original = readFileSync(file, "utf8");
         writeFileSync(file, original.replace("enabled = true\n", ""));
         const drift = run(target, "status", "project").result.receipts[0];
-        assert.equal(drift.effectiveActive, true, "user-wide activation still makes the native effective flag true");
+        assert.equal(drift.effectiveActive, false);
         assert.equal(drift.active, false, "effective activation cannot mask missing project ownership");
-        assert.match(run(target, "install", "project", "new", true).error.message, /owned project setting/);
+        assert.match(run(target, "install", "project", "new", true).error.message, /native state drift|owned project setting/);
         writeFileSync(file, original);
       }
-      assert.match(run(target, "install", "project", "old", true).error.message, /another scope/);
+      assert.equal(run(target, "install", "project", "old").result.receipt.version, "1.0.0");
+      assert.equal(run(target, "status", "project", "old", false, projectB).result.receipts[0].active, true);
+      assert.equal(run(target, "status", "user").result.receipts[0].active, true);
       assert.equal(run(target, "uninstall", "project").ok, true);
+      assert.equal(run(target, "status", "project", "old", false, projectB).result.receipts[0].active, true);
+      assert.equal(run(target, "uninstall", "project", "old", false, projectB).ok, true);
       assert.equal(run(target, "install", "user", "old").result.receipt.version, "1.0.0");
       assert.equal(run(target, "status", "user", "old").result.receipts[0].active, true);
       assert.equal(run(target, "uninstall", "user", "old").ok, true);
@@ -81,14 +101,14 @@ test("native clients install, refuse conflicting pins, downgrade and uninstall",
         writeFileSync(globalFile, global);
         const nested = join(project, "nested");
         mkdirSync(join(nested, ".codex"), { recursive: true });
-        writeFileSync(join(nested, ".codex", "config.toml"), `[plugins.${JSON.stringify(installed.id)}]\nenabled = true\n`);
+        writeFileSync(join(nested, ".codex", "config.toml"), `[plugins.${JSON.stringify(projectReceipt.id)}]\nenabled = true\n`);
         const projectConfig = join(project, ".codex", "config.toml");
         const projectText = readFileSync(projectConfig, "utf8");
         writeFileSync(projectConfig, projectText.replace("enabled = true", "enabled = false"));
         const nestedList = JSON.parse(execFileSync("codex", ["plugin", "list", "--json"], { env, cwd: nested, encoding: "utf8" }));
         const parentList = JSON.parse(execFileSync("codex", ["plugin", "list", "--json"], { env, cwd: project, encoding: "utf8" }));
-        assert.equal(parentList.installed.find((p: any) => p.pluginId === installed.id).enabled, false);
-        assert.equal(nestedList.installed.find((p: any) => p.pluginId === installed.id).enabled, true, "nested configuration inherits native trust without an explicit trust key");
+        assert.equal(parentList.installed.find((p: any) => p.pluginId === projectReceipt.id).enabled, false);
+        assert.equal(nestedList.installed.find((p: any) => p.pluginId === projectReceipt.id).enabled, true, "nested configuration inherits native trust without an explicit trust key");
         writeFileSync(projectConfig, projectText);
         assert.match(run(target, "uninstall", "project", "new", true).error.message, /unowned project.*nested/);
         assert.equal(run(target, "status", "project").result.receipts[0].active, true, "refused removal leaves the owned install intact");

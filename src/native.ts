@@ -9,8 +9,11 @@ import { materialize } from "./materialize.ts";
 import { parse as parseToml } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
 import type { Package, SourceResult } from "./schemas/catalog.ts";
+import { installOpenCode, statusOpenCode, uninstallOpenCode } from "./opencode-native.ts";
+import { installPi, statusPi, uninstallPi } from "./pi-native.ts";
 
-export type Target = "claude-code" | "codex";
+export const INSTALLED_TARGETS = ["claude-code", "codex", "opencode", "pi"] as const;
+export type Target = typeof INSTALLED_TARGETS[number];
 export type Scope = "user" | "project";
 export interface Options { dir: string; target: Target; scope: Scope; project: string; ref?: string; source?: string; name: string }
 interface Receipt { source: string; name: string; marketplace: string; id: string; ref: string; commit: string; version: string; scope: Scope; project?: string; build: string; buildDigest: string }
@@ -214,6 +217,13 @@ export function select(o: Options): { source: SourceResult; pkg: Package } {
 }
 export function capabilities(pkg: Package, target: Target): string[] {
   const dropped: string[] = [];
+  if (target === "opencode" || target === "pi") {
+    dropped.push(...pkg.components.outputStyles.map((x) => `unsupported output-style:${x.name}`));
+    dropped.push(...pkg.components.hooks.map((x) => `unsupported hook:${x.name}`));
+    dropped.push(...pkg.extras.map((x) => `undecided ${x.kind}:${x.name}`));
+    if (target === "pi") dropped.push(...pkg.components.agents.map((x) => `unsupported agent:${x.name}`));
+    return dropped;
+  }
   if (target === "codex") {
     dropped.push(...pkg.components.outputStyles.map((x) => `unsupported output-style:${x.name}`));
     dropped.push(...pkg.extras.map((x) => `undecided ${x.kind}:${x.name}`));
@@ -225,6 +235,10 @@ export function capabilities(pkg: Package, target: Target): string[] {
 }
 export function support(source: SourceResult, pkg: Package, target: Target): { supported: boolean; dropped: string[]; reason?: string } {
   const dropped = capabilities(pkg, target);
+  if (target === "opencode" || target === "pi") {
+    const reason = pkg.requiresPlugins.length ? "plugin dependencies are not resolved" : new Set(pkg.components.skills.map((s) => s.name)).size !== pkg.components.skills.length ? "skill name collision" : undefined;
+    return { supported: !reason, dropped, ...(reason ? { reason } : {}) };
+  }
   let reason: string | undefined;
   if (pkg.components.hooks.length) reason = "plugin hooks are not supported";
   else if (pkg.requiresPlugins.length) reason = "plugin dependencies are not resolved";
@@ -252,12 +266,16 @@ function build(o: Options, source: SourceResult, pkg: Package, marketplace: stri
     return { path, version };
   } catch (e) { rmSync(path, { recursive: true, force: true }); throw e; }
 }
-export function status(o: Options): { receipts: (Receipt & { active: boolean; effectiveActive: boolean })[]; native: Native[] } {
+export function status(o: Options) {
+  if (o.target === "opencode") return statusOpenCode(o);
+  if (o.target === "pi") return statusPi(o);
   const project = key(o); const rows = listing(o.target, project ?? (existsSync(home(o.target)) ? home(o.target) : o.project));
   const state = readState(o.target);
   return { receipts: state.receipts.filter((r) => same(r, o, project)).map((r) => ({ ...r, effectiveActive: nativeMatches(rows, r, o.target), active: nativeMatches(rows, r, o.target) && scopeMatches(r, o.target, state.receipts) })), native: rows };
 }
-export function install(o: Options): { receipt: Receipt; dropped: string[] } {
+export function install(o: Options) {
+  if (o.target === "opencode") { const result = installOpenCode(o, select(o)); return { ...result, dropped: result.unsupported }; }
+  if (o.target === "pi") return installPi(o, select(o));
   const project = key(o); if (o.target === "codex" && project) requireTrust(project);
   const { source, pkg } = select(o); const dropped = capabilities(pkg, o.target);
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(pkg.name)) throw new Error(`unsupported plugin name: ${pkg.name}`);
@@ -265,9 +283,11 @@ export function install(o: Options): { receipt: Receipt; dropped: string[] } {
   if (!capability.supported) throw new Error(`${capability.reason}; ${dropped.join(", ")}`);
   return locked(o.target, (state, journal) => {
     if (o.target === "codex" && project) requireTrust(project);
-    const marketplace = `distro-${createHash("sha256").update(`${source.id}\0${pkg.name}`).digest("hex").slice(0, 16)}`;
+    const previous = state.receipts.find((r) => r.source === source.id && same(r, o, project));
+    // Existing receipts retain their marketplace identity; shared legacy pins stay protected.
+    const marketplace = previous?.marketplace ?? `distro-${createHash("sha256").update(`${source.id}\0${pkg.name}\0${o.scope}\0${project ?? ""}`).digest("hex").slice(0, 16)}`;
     const id = `${pkg.name}@${marketplace}`; const cwd = project ?? home(o.target);
-    const related = state.receipts.filter((r) => r.id === id); const previous = related.find((r) => same(r, o, project));
+    const related = state.receipts.filter((r) => r.id === id);
     for (const r of related) checkBuild(r);
     if (related.some((r) => r.commit !== source.commit && r !== previous)) throw new Error(`shared marketplace ${marketplace} is pinned by another scope`);
     const native = listing(o.target, cwd); const knownMarkets = marketplaces(o.target, cwd); const market = knownMarkets.find((m) => m.name === marketplace);
@@ -315,7 +335,9 @@ export function install(o: Options): { receipt: Receipt; dropped: string[] } {
     state.receipts = [...state.receipts.filter((r) => r !== previous), receipt]; atomic(stateFile(o.target), JSON.stringify(state, null, 2) + "\n"); rmSync(journal); return { receipt, dropped };
   });
 }
-export function uninstall(o: Options): { removed: Receipt } {
+export function uninstall(o: Options) {
+  if (o.target === "opencode") return uninstallOpenCode(o);
+  if (o.target === "pi") return uninstallPi(o);
   const project = key(o); if (o.target === "codex" && project) requireTrust(project);
   return locked(o.target, (state, journal) => {
     if (o.target === "codex" && project) requireTrust(project);

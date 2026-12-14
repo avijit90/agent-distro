@@ -1,0 +1,85 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parse } from "yaml";
+import { planPortable } from "../src/portable-build.ts";
+import { MemoryTree } from "../src/tree.ts";
+import type { Package, SourceResult } from "../src/schemas/catalog.ts";
+
+const commit = "1".repeat(40);
+const base = (name: string, path: string, entry: string) => ({ name, path, realPath: path, entry, linked: false, fileCount: 1, digest: "a".repeat(64) });
+function fixture() {
+  const tree = new MemoryTree(commit)
+    .addFile("components/skills/example/SKILL.md", "---\nname: example\ndescription: demo\n---\n")
+    .addFile("components/skills/example/scripts/run", "#!/bin/sh\n", { mode: "100755" })
+    .addFile("components/skills/example/adapters/claude/build.py", "${CLAUDE_PLUGIN_ROOT}/literal")
+    .addFile("components/agents/reviewer/agent.md", "---\nname: reviewer\ndescription: Reviews\ndepends_on: components/skills/example\n---\nSee [skill](../../skills/example/SKILL.md).\n")
+    .addFile("components/rules/r/rules.md", "Rule text\n");
+  const pkg: Package = { type: "plugin", name: "example", format: "toolbox", root: "components/plugins/example", version: null, versionSource: "commit", builtVersion: "0.0.0+g1111111", components: {
+    skills: [{ type: "skill", ...base("example", "components/skills/example", "components/skills/example/SKILL.md") }],
+    agents: [{ type: "agent", ...base("reviewer", "components/agents/reviewer", "components/agents/reviewer/agent.md"), dependsOn: ["components/skills/example"] }],
+    rules: [{ type: "rule", ...base("r", "components/rules/r", "components/rules/r/rules.md") }],
+    hooks: [], outputStyles: [], mcp: [] }, extras: [], preserved: [], tokens: [], symlinks: [], requiresPlugins: [], diagnostics: [] };
+  const source: SourceResult = { id: "source", repo: "none", kind: "toolbox", ref: commit, refKind: "commit", commit, packages: [pkg], external: [], diagnostics: [] };
+  return { tree, pkg, source };
+}
+
+test("copies entire skills with modes and translates agent links and metadata", () => {
+  const { tree, pkg, source } = fixture();
+  const plan = planPortable(source, pkg, "opencode", "/tmp/target", tree);
+  assert.equal(plan.files.find((f) => f.path.endsWith("scripts/run"))?.mode, 0o755);
+  assert.equal(plan.files.find((f) => f.path.endsWith("build.py"))?.content.toString(), "${CLAUDE_PLUGIN_ROOT}/literal");
+  const agent = plan.files.find((f) => f.path === "agents/reviewer.md")!.content.toString();
+  const metadata = parse(agent.split("---")[1]!);
+  assert.deepEqual(metadata, { description: "Reviews", mode: "subagent" });
+  assert.match(agent, /\]\(\/tmp\/target\/skills\/example\/SKILL.md\)/);
+  assert.deepEqual(plan.configuration.instructions, ["/tmp/target/rules/r.md"]);
+});
+
+test("emits Pi manifest and reports unavailable components", () => {
+  const { tree, pkg, source } = fixture();
+  const plan = planPortable(source, pkg, "pi", "/tmp/target", tree);
+  assert.deepEqual(JSON.parse(plan.files.find((f) => f.path === "package.json")!.content.toString()).pi, { skills: ["./skills"] });
+  assert.ok(plan.unsupported.includes("unsupported agent:reviewer"));
+  assert.ok(plan.unsupported.includes("unsupported rule:r"));
+});
+
+test("reuses opaque specialist packaging only when the procedure matches the portable source", () => {
+  const { tree, pkg, source } = fixture();
+  const native = "adapters/codex/plugins/example/skills/example";
+  tree.addFile("components/skills/example/upstream/specialist/SKILL.md", "nested vendor procedure");
+  tree.addFile(`${native}/SKILL.md`, tree.read("components/skills/example/SKILL.md"));
+  tree.addFile(`${native}/upstream.zip`, "opaque source-backed archive");
+  tree.addFile(`${native}/prepare.py`, "checksum-verifying extraction wrapper");
+  for (const target of ["pi", "opencode"] as const) {
+    const plan = planPortable(source, pkg, target, "/tmp/target", tree);
+    assert.ok(plan.files.some((f) => f.path === "skills/example/upstream.zip"));
+    assert.ok(!plan.files.some((f) => f.path.includes("/upstream/") && f.path.endsWith("SKILL.md")));
+    assert.equal(plan.files.find((f) => f.path.endsWith("prepare.py"))?.content.toString(), "checksum-verifying extraction wrapper");
+  }
+  tree.addFile(`${native}/SKILL.md`, "different instructions");
+  assert.ok(!planPortable(source, pkg, "pi", "/tmp/target", tree).files.some((f) => f.path.endsWith("upstream.zip")), "a different procedure is not substituted");
+});
+
+test("translates MCP configurations and rejects collisions", () => {
+  const { tree, pkg, source } = fixture();
+  pkg.components.mcp.push({ type: "mcp", ...base("server", "components/mcp/server", "components/mcp/server/mcp.yaml"), config: { command: "node", args: ["server.js"], env: { KEY: "${KEY}" } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(planPortable(source, pkg, "opencode", "/tmp/target", tree).configuration.mcp)), { servers: { server: { type: "local", command: ["node", "server.js"], environment: { KEY: "${KEY}" } } } });
+  assert.equal((planPortable(source, pkg, "pi", "/tmp/target", tree).configuration.mcpServers as Record<string, unknown>).server !== undefined, true);
+  pkg.components.mcp.push({ ...pkg.components.mcp[0]! });
+  assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /collision/);
+});
+
+test("rejects duplicate skills, missing dependencies, unsafe paths and unsafe links", () => {
+  const { tree, pkg, source } = fixture();
+  pkg.components.skills.push({ ...pkg.components.skills[0]!, legacy: "workflow" });
+  assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /collision/);
+  pkg.components.skills.pop();
+  pkg.components.agents[0]!.dependsOn = ["components/skills/missing"];
+  assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /missing dependency/);
+  pkg.components.agents[0]!.dependsOn = [];
+  pkg.components.skills[0]!.name = "../escape";
+  assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /unsafe/);
+  pkg.components.skills[0]!.name = "example";
+  tree.addSymlink("components/skills/example/escape", "../../../../outside");
+  assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /unsafe source/);
+});

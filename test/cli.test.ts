@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { catalogSchema } from "../src/schemas/catalog.ts";
@@ -32,6 +32,15 @@ function project() {
 }
 
 describe("distro CLI", () => {
+  it("reports four client targets and routes OpenCode project status without native inference", () => {
+    const { dir } = project();
+    assert.equal(distro(dir, "lock").code, 0);
+    const packages = distro(dir, "list", "--json").json().packages;
+    assert.deepEqual(Object.keys(packages[0].support), ["claude-code", "codex", "opencode", "pi"]);
+    const state = distro(dir, "status", "p", "--target", "opencode", "--scope", "project", "--project", realpathSync(dir), "--json");
+    assert.equal(state.code, 0, state.out);
+    assert.deepEqual(state.json().result.receipts, []);
+  });
   it("every command has --json and every JSON document carries ok and command", () => {
     const { dir } = project();
     for (const cmd of ["lock", "catalog", "validate"]) {
