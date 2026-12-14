@@ -158,6 +158,8 @@ test("OpenCode permission-v2 hook preserves existing decisions and denies errors
     for (const effect of ["ask", "allow"]) { const e = { action: "shell", resources: ["ok"], effect, message: "existing" }; await handler!(e); assert.deepEqual(e, { action: "shell", resources: ["ok"], effect, message: "existing" }); }
     const denied = { action: "shell", resources: ["bad"], effect: "ask", message: "" }; await handler!(denied); assert.equal(denied.effect, "deny"); assert.equal(denied.message, "blocked");
     for (const resource of ["error", "malformed"]) { const e = { action: "shell", resources: [resource], effect: "ask", message: "" }; await handler!(e); assert.equal(e.effect, "deny"); assert.match(e.message, /failed/); }
+    const malformed = { action: "shell", resources: "bad", effect: "ask", message: "" }; await handler!(malformed); assert.equal(malformed.effect, "deny");
+    await assert.rejects(handler!(null), /cannot deny a missing event/);
     const preDenied = { action: "shell", resources: ["ok"], effect: "deny", message: "existing" }; await handler!(preDenied); assert.equal(preDenied.message, "existing");
     tree.addFile(`${root}/hook.yaml`, "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\n");
     assert.ok(planPortable(source, pkg, "opencode", dir, tree).unsupported.includes("unsupported hook:guard"));

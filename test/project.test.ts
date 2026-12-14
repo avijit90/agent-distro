@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { serializeLock } from "../src/config.ts";
 import { isPortableRepository, projectLock, syncProject } from "../src/project.ts";
-import { isolateCache, makeRepo, tmp } from "./helpers.ts";
+import { isolateCache, makeRepo, tmp, withFakeOpenCode } from "./helpers.ts";
 
 test("project lock is deterministic, portable from the catalog, and replays the immutable commit", () => {
   isolateCache(); process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = "1";
@@ -85,7 +85,7 @@ test("Pi project lock and sync accept supported rules and hooks", { skip: proces
   }
 });
 
-test("OpenCode permission hook passes project lock and sync", () => {
+test("OpenCode permission hook passes project lock and sync", () => withFakeOpenCode("opencode v2.4.1", () => {
   isolateCache(); const old = process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = "1";
   const root = tmp(); const catalog = join(root, "catalog"), project = join(root, "project"); mkdirSync(catalog); mkdirSync(project);
   try {
@@ -94,7 +94,8 @@ test("OpenCode permission hook passes project lock and sync", () => {
     writeFileSync(join(project, "installs.yaml"), JSON.stringify({ version: 1, installs: [{ source: "fixture", name: "fixture", ref: "main", target: "opencode" }] }));
     writeFileSync(join(catalog, "sources.yaml"), JSON.stringify({ version: 1, sources: [{ id: "fixture", repo: repo.url, kind: "toolbox", ref: "main" }] }));
     writeFileSync(join(catalog, "sources.lock"), serializeLock({ version: 1, locked: [{ source: "fixture", repo: repo.url, ref: "main", refKind: "branch", commit }] }));
+    withFakeOpenCode("opencode v1.19.5", () => assert.throws(() => projectLock(catalog, project), /OpenCode 2.x/));
     projectLock(catalog, project); const result = syncProject(project); assert.equal(result.ok, true, JSON.stringify(result));
     assert.match(readFileSync(join(project, ".opencode/plugins/distro-fixture-guard.js"), "utf8"), /permission.hook/);
   } finally { if (old === undefined) delete process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; else process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = old; rmSync(root, { recursive: true, force: true }); }
-});
+}));
