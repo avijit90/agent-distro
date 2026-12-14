@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
@@ -13,25 +13,36 @@ function entry(source: Source, ref: string): LockEntry {
 }
 
 // Keep comments and unrelated source formatting; all validation and Git resolution precedes writes.
-function writeSource(dir: string, source: Source, action: "add" | "bump", lock: LockEntry[]): void {
+type Snapshot = { sources: string; lock: string | null };
+function snapshot(dir: string): Snapshot {
+  const sources = readFileSync(join(dir, "sources.yaml"), "utf8");
+  const path = join(dir, "sources.lock");
+  return { sources, lock: existsSync(path) ? readFileSync(path, "utf8") : null };
+}
+function writeSource(dir: string, source: Source, action: "add" | "bump", lock: LockEntry[], expected: Snapshot): void {
   const file = join(dir, "sources.yaml");
-  const doc = parseDocument(readFileSync(file, "utf8"));
+  const doc = parseDocument(expected.sources);
   if (action === "add") doc.addIn(["sources"], source);
   else {
     const all = loadSources(dir).sources;
     const index = all.findIndex((s) => s.id === source.id);
     if (source.ref) { doc.setIn(["sources", index, "ref"], source.ref); }
     else { doc.setIn(["sources", index, "refs"], source.refs); }
+    if (source.fork) doc.setIn(["sources", index, "fork"], source.fork);
   }
   const content = doc.toString({ lineWidth: 0 });
   sourcesFileSchema.parse(doc.toJS());
   const lockPath = join(dir, "sources.lock");
   const journal = join(dir, ".distro-source-recovery.json");
-  const before = { sources: readFileSync(file, "utf8"), lock: existsSync(lockPath) ? readFileSync(lockPath, "utf8") : null };
+  const before = expected;
   const after = { sources: content, lock: serializeLock({ version: 1, locked: lock }) };
   writeFileSync(journal, JSON.stringify({ before, after }), { flag: "wx", mode: 0o600 });
   try {
+    const current = snapshot(dir);
+    if (current.sources !== before.sources || current.lock !== before.lock) throw new ConfigError("source files changed concurrently; update refused");
     atomicReplace(file, after.sources);
+    const currentLock = existsSync(lockPath) ? readFileSync(lockPath, "utf8") : null;
+    if (currentLock !== before.lock) throw new ConfigError("sources.lock changed concurrently; update refused");
     atomicReplace(lockPath, after.lock);
     rmSync(journal);
   } catch (error) {
@@ -43,7 +54,7 @@ function writeSource(dir: string, source: Source, action: "add" | "bump", lock: 
 
 function atomicReplace(path: string, content: string): void {
   const temp = `${path}.${randomUUID()}.tmp`;
-  try { writeFileSync(temp, content, { flag: "wx" }); renameSync(temp, path); }
+  try { writeFileSync(temp, content, { flag: "wx", mode: existsSync(path) ? lstatSync(path).mode & 0o777 : 0o644 }); renameSync(temp, path); }
   finally { rmSync(temp, { force: true }); }
 }
 
@@ -64,6 +75,7 @@ export function recoverSource(dir: string): void {
 }
 
 export function addSource(dir: string, candidate: unknown): { source: Source; locked: LockEntry } {
+  const expected = snapshot(dir);
   const current = loadSources(dir);
   const parsed = sourcesFileSchema.safeParse({ version: 1, sources: [...current.sources, candidate] });
   if (!parsed.success) throw new ConfigError("invalid source", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`));
@@ -76,28 +88,32 @@ export function addSource(dir: string, candidate: unknown): { source: Source; lo
   }
   const ref = source.ref ?? source.refs![0]!;
   const locked = entry(source, ref);
-  writeSource(dir, source, "add", [...(lock?.locked ?? []), locked]);
+  writeSource(dir, source, "add", [...(lock?.locked ?? []), locked], expected);
   return { source, locked };
 }
 
-export function bumpSource(dir: string, id: string, ref: string, allowMovedTags = false): { source: Source; locked: LockEntry } {
+export function bumpSource(dir: string, id: string, ref: string, allowMovedTags = false, forkRevision?: number): { source: Source; locked: LockEntry } {
+  const expected = snapshot(dir);
   const current = loadSources(dir);
   const old = current.sources.find((s) => s.id === id);
   if (!old) throw new ConfigError(`no source "${id}"`);
   const previousRef = old.ref ?? old.refs![0]!;
-  const parsed = sourcesFileSchema.safeParse({ version: 1, sources: current.sources.map((s) => s.id !== id ? s : s.ref ? { ...s, ref } : { ...s, refs: [ref, ...s.refs!.slice(1).filter((r) => r !== ref)] }) });
+  const parsed = sourcesFileSchema.safeParse({ version: 1, sources: current.sources.map((s) => s.id !== id ? s : { ...s, ...(s.ref ? { ref } : { refs: [ref, ...s.refs!.slice(1).filter((r) => r !== ref)] }), ...(s.fork && forkRevision !== undefined ? { fork: { ...s.fork, revision: forkRevision } } : {}) }) });
   if (!parsed.success) throw new ConfigError("invalid ref", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`));
   const source = parsed.data.sources.find((s) => s.id === id)!;
   const lock = loadLock(dir);
   const previous = lock?.locked.find((l) => l.source === id && l.ref === previousRef && l.repo === old.repo);
   if (!lock || !previous) throw new ConfigError(`missing lock for ${id}@${previousRef}; run distro lock first`);
   const locked = entry(source, ref);
+  if (old.fork && forkRevision !== undefined && forkRevision < old.fork.revision) throw new ConfigError("fork revision cannot decrease");
+  if (old.fork && locked.commit !== previous.commit && (!forkRevision || forkRevision <= old.fork.revision)) throw new ConfigError(`fork commit changed; pass --fork-revision greater than ${old.fork.revision}`);
+  if (!old.fork && forkRevision !== undefined) throw new ConfigError("--fork-revision requires fork version metadata");
   const existing = lock.locked.find((l) => l.source === id && l.ref === ref && l.repo === old.repo);
   if (existing?.refKind === "tag" && (existing.commit !== locked.commit || existing.tagObject !== locked.tagObject || locked.refKind !== "tag") && !allowMovedTags) throw new ConfigError(`release tag changed: ${id}@${ref}; inspect the change and use --allow-moved-tags to accept it`);
   const next = lock.locked.filter((l) => !(l.source === id && (l.ref === previousRef || l.ref === ref)));
   const insertion = lock.locked.indexOf(previous);
   next.splice(Math.min(insertion, next.length), 0, locked);
-  writeSource(dir, source, "bump", next);
+  writeSource(dir, source, "bump", next, expected);
   return { source, locked };
 }
 

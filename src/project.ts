@@ -82,7 +82,7 @@ export function projectLock(dir: string, project: string) {
     if (!definition || !refsOf(definition).includes(i.ref) || !locked || locked.repo !== definition.repo) throw new ConfigError(`no matching catalog lock for ${i.source}@${i.ref}`);
     portableRepo(definition.repo);
     // Only the selected ref is retained; other catalog refs are irrelevant.
-    const { refs: _refs, ref: _ref, upstream: _upstream, description: _description, ...rest } = definition;
+    const { refs: _refs, ref: _ref, description: _description, ...rest } = definition;
     return { ...i, definition: { ...rest, ref: i.ref }, locked };
   });
   preflight(entries, project);

@@ -259,8 +259,8 @@ function build(o: Options, source: SourceResult, pkg: Package, marketplace: stri
     const claudeManifest = join(path, "plugin", ".claude-plugin", "plugin.json");
     const manifest = existsSync(codexManifest) && o.target === "codex" ? codexManifest : claudeManifest;
     const data = read(manifest) ? JSON.parse(read(manifest)) as Record<string, unknown> : { name: pkg.name };
-    const version = typeof data.version === "string" ? data.version : pkg.version ?? pkg.builtVersion;
-    if (!data.version) { data.version = version; atomic(manifest, `${JSON.stringify(data, null, 2)}\n`); }
+    const version = source.fork ? pkg.builtVersion : typeof data.version === "string" ? data.version : pkg.version ?? pkg.builtVersion;
+    if (source.fork || !data.version) { data.version = version; atomic(manifest, `${JSON.stringify(data, null, 2)}\n`); }
     const marketplaceData = { name: marketplace, owner: { name: "agent-distro" }, plugins: [{ name: pkg.name, source: "./plugin" }] };
     for (const folder of [".claude-plugin", ".agents/plugins"]) atomic(join(path, folder, "marketplace.json"), `${JSON.stringify(marketplaceData, null, 2)}\n`);
     return { path, version };

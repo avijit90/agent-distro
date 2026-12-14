@@ -20,7 +20,7 @@ interface Args {
   positionals: string[];
 }
 
-const VALUE_FLAGS = new Set(["dir", "source", "ref", "target", "scope", "project", "repo", "kind", "upstream", "upstream-ref"]);
+const VALUE_FLAGS = new Set(["dir", "source", "ref", "target", "scope", "project", "repo", "kind", "upstream", "upstream-ref", "upstream-version", "fork-revision"]);
 const BOOL_FLAGS = new Set(["json", "check", "write", "help", "version", "allow-moved-tags", "dry-run"]);
 
 export function parseArgs(argv: string[]): Args {
@@ -53,7 +53,8 @@ Usage: distro <command> [flags]
 Commands:
   source recover  Restore files after an interrupted source update
   source add <id> --repo <repo> --kind <kind> --ref <ref> [--upstream <repo> --upstream-ref <ref>]
-  source bump <id> --ref <ref>  Update the default pin (moved tags require --allow-moved-tags)
+             [--upstream-version <semver> --fork-revision <n>]
+  source bump <id> --ref <ref> [--fork-revision <n>]  Update default pin (moved tags require --allow-moved-tags)
   source outdated <id>  Compare the locked fork commit with its upstream ref
   project-lock  Pin project installs from the catalog
   sync       Apply project installs.lock (--dry-run to preview)
@@ -105,7 +106,7 @@ export function run(argv: string[]): number {
   }
   if (!args.command || args.flags.has("help") || args.command === "help") {
     const ok = Boolean(args.command || args.flags.has("help"));
-    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate", "list", "show", "install", "uninstall", "status", "project-lock", "sync", "tui"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
+    if (json) emit(true, { ok, commands: ["source", "lock", "catalog", "validate", "list", "show", "install", "uninstall", "status", "project-lock", "sync", "tui"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
     else process.stdout.write(HELP);
     return args.command || args.flags.has("help") ? 0 : 2;
   }
@@ -146,10 +147,11 @@ function cmdSource(dir: string, args: Args, json: boolean): number {
   if (action === "add") {
     if (!flag("repo") || !flag("kind") || !flag("ref")) throw new UsageError("source add requires --repo, --kind and --ref");
     if (flag("upstream-ref") && !flag("upstream")) throw new UsageError("--upstream-ref requires --upstream");
-    result = addSource(dir, { id, repo: flag("repo"), kind: flag("kind"), ref: flag("ref"), ...(flag("upstream") ? { upstream: { repo: flag("upstream"), ...(flag("upstream-ref") ? { ref: flag("upstream-ref") } : {}) } } : {}) });
+    if (!!flag("upstream-version") !== !!flag("fork-revision")) throw new UsageError("--upstream-version and --fork-revision must be supplied together");
+    result = addSource(dir, { id, ...(flag("upstream-version") ? { fork: { upstreamVersion: flag("upstream-version"), revision: Number(flag("fork-revision")) } } : {}), repo: flag("repo"), kind: flag("kind"), ref: flag("ref"), ...(flag("upstream") ? { upstream: { repo: flag("upstream"), ...(flag("upstream-ref") ? { ref: flag("upstream-ref") } : {}) } } : {}) });
   } else if (action === "bump") {
     if (!flag("ref")) throw new UsageError("source bump requires --ref");
-    result = bumpSource(dir, id, flag("ref")!, args.flags.has("allow-moved-tags"));
+    result = bumpSource(dir, id, flag("ref")!, args.flags.has("allow-moved-tags"), flag("fork-revision") === undefined ? undefined : Number(flag("fork-revision")));
   } else result = outdatedSource(dir, id);
   emit(json, { ok: true, command: "source", action, result }, [JSON.stringify(result, null, 2)]);
   return 0;
@@ -188,6 +190,8 @@ function cmdLock(dir: string, args: Args, json: boolean): number {
   }
   const before = loadLock(dir);
   const diff = diffLock(before, fresh);
+  const changedForks = fresh.locked.filter((f) => sources.sources.some((s) => s.id === f.source && s.fork) && before?.locked.some((e) => e.source === f.source && e.ref === f.ref && e.repo === f.repo && e.commit !== f.commit));
+  if (changedForks.length) throw new ConfigError(`fork commit changed: ${changedForks.map((e) => `${e.source}@${e.ref}`).join(", ")}; use source bump with a higher --fork-revision`);
   const moved = fresh.locked.filter((f) => before?.locked.some((e) => e.source === f.source && e.ref === f.ref && e.repo === f.repo && e.refKind === "tag" && f.refKind === "tag" && (e.commit !== f.commit || e.tagObject !== f.tagObject)));
   if (moved.length && !args.flags.has("allow-moved-tags")) throw new ConfigError(`release tag changed: ${moved.map((e) => `${e.source}@${e.ref}`).join(", ")}; inspect the change and use --allow-moved-tags to accept it`);
   writeLock(dir, fresh);

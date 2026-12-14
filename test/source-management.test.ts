@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { addSource, bumpSource, outdatedSource } from "../src/source-management.ts";
@@ -68,4 +69,36 @@ it("promotes a secondary ref without leaving duplicate refs or stale lock entrie
   bumpSource(dir, "demo", "v2");
   assert.deepEqual(loadSources(dir).sources[0]!.refs, ["v2"]);
   assert.deepEqual(loadLock(dir)!.locked.map((e) => e.ref), ["v2"]);
+});
+
+it("refuses concurrent source edits during Git resolution and preserves file modes", () => {
+  const repo = makeRepo({ file: "base" });
+  const dir = tmp("distro-concurrent-");
+  const file = join(dir, "sources.yaml");
+  writeFileSync(file, "version: 1\nsources: []\n", { mode: 0o640 });
+  const bin = tmp("distro-git-wrapper-");
+  const realGit = process.env.PATH!.split(":").map((p) => join(p, "git")).find((p) => { try { return lstatSync(p).isFile(); } catch { return false; } })!;
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '# concurrent edit\\n' >> "$DISTRO_TEST_EDIT"\nexec "$DISTRO_TEST_GIT" "$@"\n`, { mode: 0o755 });
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `import {addSource} from "./src/source-management.ts"; addSource(process.env.TEST_DIR, {id:"one",repo:process.env.TEST_REPO,ref:"main",kind:"claude-plugin"});`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DISTRO_TEST_EDIT: file, DISTRO_TEST_GIT: realGit, TEST_DIR: dir, TEST_REPO: repo.url } });
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr, /changed concurrently/);
+  assert.match(readFileSync(file, "utf8"), /# concurrent edit/);
+  assert.equal(lstatSync(file).mode & 0o777, 0o640);
+});
+
+it("versions a fork explicitly and requires a new revision for changed commits", async () => {
+  const { buildFromDir } = await import("../src/catalog.ts");
+  const repo = makeRepo({ ".claude-plugin/plugin.json": JSON.stringify({ name: "demo", version: "1.3.2" }) });
+  const dir = tmp("distro-fork-version-");
+  writeFileSync(join(dir, "sources.yaml"), "version: 1\nsources: []\n");
+  addSource(dir, { id: "my-fork", repo: repo.url, kind: "claude-plugin", ref: "main", upstream: { repo: repo.url, ref: "main" }, fork: { upstreamVersion: "1.3.2", revision: 1 } });
+  let result = buildFromDir(dir).sources[0]!;
+  assert.equal(result.packages[0]!.version, "1.3.2");
+  assert.equal(result.packages[0]!.builtVersion, "1.3.2+my-fork.1");
+  repo.commit("override", { extra: "fork" });
+  assert.throws(() => bumpSource(dir, "my-fork", "main"), /fork-revision/);
+  bumpSource(dir, "my-fork", "main", false, 2);
+  result = buildFromDir(dir).sources[0]!;
+  assert.equal(result.packages[0]!.builtVersion, "1.3.2+my-fork.2");
+  assert.equal(result.fork!.revision, 2);
 });

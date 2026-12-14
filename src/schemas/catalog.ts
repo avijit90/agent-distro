@@ -152,6 +152,7 @@ export type Component = Skill | Agent | Hook | Mcp | Rule | OutputStyle;
 
 export const sourceResultSchema = z.strictObject({
   upstream: z.strictObject({ repo: z.string(), ref: z.string().optional() }).optional(),
+  fork: z.strictObject({ upstreamVersion: z.string(), revision: z.number().int().positive() }).optional(),
   id: slug,
   repo: z.string(),
   kind: z.enum(SOURCE_KINDS),

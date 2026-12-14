@@ -78,10 +78,12 @@ export function normalizeSource(source: Source, lock: LockEntry, tree: SourceTre
       }
     }
   }
+  if (source.fork) for (const pkg of packages) pkg.builtVersion = `${source.fork.upstreamVersion}+${source.id}.${source.fork.revision}`;
   packages.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return {
     id: source.id,
     ...(source.upstream ? { upstream: source.upstream } : {}),
+    ...(source.fork ? { fork: source.fork } : {}),
     repo: source.repo,
     kind: source.kind,
     ref: lock.ref,
