@@ -30,7 +30,7 @@ test("native clients install, refuse conflicting pins, downgrade and uninstall",
   writeFileSync(join(config, "sources.yaml"), JSON.stringify({ version: 1, sources: [{ id: "fixture", repo: repo.dir, kind: "claude-marketplace", refs: ["new", "old"] }] }));
   writeFileSync(join(config, "sources.lock"), serializeLock({ version: 1, locked: [{ source: "fixture", repo: repo.dir, ref: "new", refKind: "branch", commit: second }, { source: "fixture", repo: repo.dir, ref: "old", refKind: "branch", commit: first }] }));
   writeFileSync(join(codex, "config.toml"), `# retained\nmodel = "example"\n[projects.${JSON.stringify(project)}]\ntrust_level = "trusted"\n`);
-  const env = { ...process.env, HOME: temp, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude, DISTRO_CACHE_DIR: join(temp, "cache") };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: temp, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude, DISTRO_CACHE_DIR: join(temp, "cache") };
   function run(target: string, command: string, scope: string, ref = "new", fails = false): any {
     const args = [join(ROOT, "src/cli.ts"), command, "fixture", "--dir", config, "--source", "fixture", "--ref", ref, "--target", target, "--scope", scope, "--project", project, "--json"];
     try { const data = JSON.parse(execFileSync(process.execPath, args, { env, cwd: project, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })); if (fails) assert.fail("expected command to fail"); return data; }
@@ -93,6 +93,15 @@ test("native clients install, refuse conflicting pins, downgrade and uninstall",
         assert.match(run(target, "uninstall", "project", "new", true).error.message, /unowned project.*nested/);
         assert.equal(run(target, "status", "project").result.receipts[0].active, true, "refused removal leaves the owned install intact");
         rmSync(nested, { recursive: true });
+        const nongit = join(temp, "trusted-without-git"); mkdirSync(nongit);
+        writeFileSync(globalFile, readFileSync(globalFile, "utf8") + `\n[projects.${JSON.stringify(nongit)}]\ntrust_level = "trusted"\n`);
+        const bin = join(temp, "git-fault"); mkdirSync(bin);
+        const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+        writeFileSync(join(bin, "git"), `#!/usr/bin/env node\nimport {execFileSync} from 'node:child_process';\nconst args=process.argv.slice(2);\nif(args.includes('worktree')&&args.includes('list')){console.error('injected worktree enumeration failure');process.exit(42);}\ntry{execFileSync(${JSON.stringify(realGit)},args,{stdio:'inherit'});}catch(e){process.exit(e.status||1);}\n`, { mode: 0o755 });
+        const originalPath = env.PATH; env.PATH = `${bin}:${originalPath}`;
+        assert.match(run(target, "uninstall", "project", "new", true).error.message, /cannot enumerate Git worktrees/);
+        env.PATH = originalPath;
+        assert.equal(run(target, "status", "project").result.receipts[0].active, true, "enumeration failure refuses deletion before mutating native state");
       }
       assert.equal(run(target, "uninstall", "project").ok, true);
     }

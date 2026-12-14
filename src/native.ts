@@ -159,9 +159,14 @@ function rejectUnownedProjects(id: string, receipts: Receipt[], deep = false): v
   if (deep) for (const root of [...roots]) {
     if (!existsSync(root)) continue;
     try {
-      const worktrees = execFileSync("git", ["-c", "core.fsmonitor=false", "-C", root, "worktree", "list", "--porcelain", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_(DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/.test(key)));
+      const worktrees = execFileSync("git", ["-c", "core.fsmonitor=false", "-C", root, "worktree", "list", "--porcelain", "-z"], { encoding: "utf8", env: { ...gitEnv, LC_ALL: "C" }, stdio: ["ignore", "pipe", "pipe"] });
       for (const record of worktrees.split("\0")) if (record.startsWith("worktree ")) roots.add(record.slice(9));
-    } catch { /* not every trusted directory is a Git checkout */ }
+    } catch (e) {
+      const error = e as { status?: number; stderr?: string | Buffer };
+      if (error.status === 128 && /not a git repository/i.test(String(error.stderr ?? ""))) continue;
+      throw new Error(`cannot enumerate Git worktrees for ${root}; refusing shared plugin removal`);
+    }
   }
   const inspect = (path: string): void => {
     if (!existsSync(path)) return;
