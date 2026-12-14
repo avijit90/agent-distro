@@ -43,6 +43,23 @@ test("emits Pi manifest and reports unavailable components", () => {
   assert.ok(plan.unsupported.includes("unsupported rule:r"));
 });
 
+test("reuses opaque specialist packaging only when the procedure matches the portable source", () => {
+  const { tree, pkg, source } = fixture();
+  const native = "adapters/codex/plugins/example/skills/example";
+  tree.addFile("components/skills/example/upstream/specialist/SKILL.md", "nested vendor procedure");
+  tree.addFile(`${native}/SKILL.md`, tree.read("components/skills/example/SKILL.md"));
+  tree.addFile(`${native}/upstream.zip`, "opaque source-backed archive");
+  tree.addFile(`${native}/prepare.py`, "checksum-verifying extraction wrapper");
+  for (const target of ["pi", "opencode"] as const) {
+    const plan = planPortable(source, pkg, target, "/tmp/target", tree);
+    assert.ok(plan.files.some((f) => f.path === "skills/example/upstream.zip"));
+    assert.ok(!plan.files.some((f) => f.path.includes("/upstream/") && f.path.endsWith("SKILL.md")));
+    assert.equal(plan.files.find((f) => f.path.endsWith("prepare.py"))?.content.toString(), "checksum-verifying extraction wrapper");
+  }
+  tree.addFile(`${native}/SKILL.md`, "different instructions");
+  assert.ok(!planPortable(source, pkg, "pi", "/tmp/target", tree).files.some((f) => f.path.endsWith("upstream.zip")), "a different procedure is not substituted");
+});
+
 test("translates MCP configurations and rejects collisions", () => {
   const { tree, pkg, source } = fixture();
   pkg.components.mcp.push({ type: "mcp", ...base("server", "components/mcp/server", "components/mcp/server/mcp.yaml"), config: { command: "node", args: ["server.js"], env: { KEY: "${KEY}" } } });

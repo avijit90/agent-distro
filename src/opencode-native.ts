@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -12,7 +12,7 @@ export interface OpenCodeOptions { dir: string; name: string; source?: string; r
 interface Contribution { instructions: string[]; servers: Record<string, unknown> }
 export interface OpenCodeReceipt { source: string; name: string; ref: string; commit: string; version: string; files: Record<string, string>; configuration: Contribution; unsupported: string[] }
 interface State { version: 1; receipts: OpenCodeReceipt[] }
-function root(o: OpenCodeOptions): string { return resolve(o.scope === "project" ? join(o.project, ".opencode") : process.env.OPENCODE_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")); }
+function root(o: OpenCodeOptions): string { return resolve(o.scope === "project" ? join(realpathSync(o.project), ".opencode") : process.env.OPENCODE_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")); }
 function atomic(path: string, data: string): void {
   assertSafePath(path); mkdirSync(dirname(path), { recursive: true });
   const mode = existsSync(path) ? lstatSync(path).mode & 0o777 : 0o600;

@@ -61,7 +61,15 @@ export function planPortable(source: SourceResult, pkg: Package, target: "openco
     const entry = safePath(skill.entry);
     const rel = posix.relative(r.path, entry);
     if (!rel || rel.startsWith("../") || rel.includes("/")) throw new Error(`invalid skill entry: ${entry}`);
-    copy(skill.path, `skills/${skill.name}`, rel === "SKILL.md" ? undefined : { from: rel, to: "SKILL.md" });
+    // Reuse the same commit's opaque resource packaging when its portable
+    // procedure is byte-identical. Nested vendored SKILL.md files must not
+    // become independent public skills on another recursively scanning host.
+    const prefix = pkg.format === "toolbox" ? pkg.root.slice(0, pkg.root.lastIndexOf("components/plugins/")) : "";
+    const archived = `${prefix}adapters/codex/plugins/${pkg.name}/skills/${skill.name}`;
+    const archivedEntry = realpath(tree, `${archived}/SKILL.md`);
+    const archivedZip = realpath(tree, `${archived}/upstream.zip`);
+    if (pkg.format === "toolbox" && archivedEntry.ok && archivedEntry.entry.type === "file" && archivedZip.ok && tree.read(archivedEntry.path).equals(tree.read(entry))) copy(archived, `skills/${skill.name}`);
+    else copy(skill.path, `skills/${skill.name}`, rel === "SKILL.md" ? undefined : { from: rel, to: "SKILL.md" });
   }
   const mappings = [
     ...pkg.components.skills.map((s) => ({ source: safePath(s.realPath), dest: `skills/${name(s.name)}` })),
