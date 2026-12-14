@@ -136,3 +136,30 @@ test("other hook contracts remain unsupported and unsafe portable entries are re
   tree.addFile("components/hooks/lgtm/hook.yaml", "name: lgtm\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: ../../outside.cjs\n");
   assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /unsafe path/);
 });
+
+test("OpenCode permission-v2 hook preserves existing decisions and denies errors", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { dirname, join } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const { tree, pkg, source } = fixture();
+  const root = "components/hooks/guard";
+  tree.addFile(`${root}/hook.yaml`, "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\nopencode: permission-v2\n");
+  tree.addFile(`${root}/check.cjs`, "const x=JSON.parse(require('fs').readFileSync(0,'utf8'));const r=x.input.resources[0];if(r==='bad')console.log(JSON.stringify({decision:'deny',reason:'blocked'}));else if(r==='error')process.exit(1);else if(r==='malformed')console.log('oops');else console.log(JSON.stringify({decision:'pass'}));");
+  pkg.components.hooks.push({ type: "hook", ...base("guard", root, `${root}/hook.yaml`), events: ["before-tool-call"] });
+  const dir = mkdtempSync(join(tmpdir(), "distro-oc-hook-"));
+  try {
+    const plan = planPortable(source, pkg, "opencode", "/nonexistent/build-path", tree);
+    assert.ok(!plan.unsupported.includes("unsupported hook:guard"));
+    for (const f of plan.files) { const path = join(dir, f.path); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, f.content); }
+    const plugin = await import(pathToFileURL(join(dir, "plugins/distro-example-guard.js")).href);
+    let handler: ((event: any) => Promise<void>) | undefined;
+    await plugin.default.setup({ permission: { hook: async (_name: string, fn: typeof handler) => { handler = fn; } } });
+    for (const effect of ["ask", "allow"]) { const e = { action: "shell", resources: ["ok"], effect, message: "existing" }; await handler!(e); assert.deepEqual(e, { action: "shell", resources: ["ok"], effect, message: "existing" }); }
+    const denied = { action: "shell", resources: ["bad"], effect: "ask", message: "" }; await handler!(denied); assert.equal(denied.effect, "deny"); assert.equal(denied.message, "blocked");
+    for (const resource of ["error", "malformed"]) { const e = { action: "shell", resources: [resource], effect: "ask", message: "" }; await handler!(e); assert.equal(e.effect, "deny"); assert.match(e.message, /failed/); }
+    const preDenied = { action: "shell", resources: ["ok"], effect: "deny", message: "existing" }; await handler!(preDenied); assert.equal(preDenied.message, "existing");
+    tree.addFile(`${root}/hook.yaml`, "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\n");
+    assert.ok(planPortable(source, pkg, "opencode", dir, tree).unsupported.includes("unsupported hook:guard"));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

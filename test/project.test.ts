@@ -84,3 +84,17 @@ test("Pi project lock and sync accept supported rules and hooks", { skip: proces
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("OpenCode permission hook passes project lock and sync", () => {
+  isolateCache(); const old = process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = "1";
+  const root = tmp(); const catalog = join(root, "catalog"), project = join(root, "project"); mkdirSync(catalog); mkdirSync(project);
+  try {
+    const repo = makeRepo({ "components/plugins/fixture/plugin.yaml": "name: fixture\ncomponents:\n  - components/hooks/guard\n", "components/hooks/guard/hook.yaml": "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\nopencode: permission-v2\n", "components/hooks/guard/check.cjs": "console.log(JSON.stringify({decision:'pass'}));\n" });
+    const commit = repo.commit("pin");
+    writeFileSync(join(project, "installs.yaml"), JSON.stringify({ version: 1, installs: [{ source: "fixture", name: "fixture", ref: "main", target: "opencode" }] }));
+    writeFileSync(join(catalog, "sources.yaml"), JSON.stringify({ version: 1, sources: [{ id: "fixture", repo: repo.url, kind: "toolbox", ref: "main" }] }));
+    writeFileSync(join(catalog, "sources.lock"), serializeLock({ version: 1, locked: [{ source: "fixture", repo: repo.url, ref: "main", refKind: "branch", commit }] }));
+    projectLock(catalog, project); const result = syncProject(project); assert.equal(result.ok, true, JSON.stringify(result));
+    assert.match(readFileSync(join(project, ".opencode/plugins/distro-fixture-guard.js"), "utf8"), /permission.hook/);
+  } finally { if (old === undefined) delete process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; else process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = old; rmSync(root, { recursive: true, force: true }); }
+});

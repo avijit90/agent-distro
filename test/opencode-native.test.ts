@@ -64,3 +64,16 @@ test("concurrent OpenCode config edits survive install and uninstall", () => {
     }
   }
 });
+
+test("permission hook files participate in OpenCode ownership lifecycle", () => {
+  const f = fixture();
+  f.source.commit = f.repo.commit("hook", { "guard/hook.yaml": "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\nopencode: permission-v2\n", "guard/check.cjs": "console.log(JSON.stringify({decision:'pass'}));" });
+  f.pkg.components.hooks = [{ type: "hook", name: "guard", path: "guard", realPath: "guard", entry: "guard/hook.yaml", linked: false, fileCount: 2, digest: "a".repeat(64), events: ["before-tool-call"] }];
+  const install = installOpenCode(f.o, f);
+  assert.deepEqual(install.unsupported, []);
+  assert.equal(statusOpenCode(f.o).receipts[0]?.active, true);
+  assert.match(readFileSync(join(f.root, "plugins/distro-example-guard.js"), "utf8"), /permission.hook/);
+  uninstallOpenCode(f.o);
+  assert.equal(fs.existsSync(join(f.root, "plugins/distro-example-guard.js")), false);
+  assert.equal(statusOpenCode(f.o).receipts.length, 0);
+});
