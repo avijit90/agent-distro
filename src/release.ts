@@ -3,6 +3,7 @@ import { dirname, join, posix } from "node:path";
 import { buildFromDir } from "./catalog.ts";
 import { openTree } from "./git.ts";
 import { materialize } from "./materialize.ts";
+import { capabilities } from "./native.ts";
 import { planPortable } from "./portable-build.ts";
 import type { Catalog } from "./schemas/catalog.ts";
 import type { SourceTree } from "./tree.ts";
@@ -46,10 +47,12 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
       mkdirSync(base, { recursive: true });
       const targets: Record<string, unknown> = {};
       for (const target of ["claude-code", "codex"] as const) {
+        const unsupported = capabilities(pkg, target);
+        if (pkg.requiresPlugins.length) { targets[target] = { available: false, reason: `unresolved plugin dependencies: ${pkg.requiresPlugins.join(", ")}`, unsupported }; continue; }
         const root = pkg.format === "toolbox" ? (target === "codex" ? `adapters/codex/plugins/${pkg.name}` : pkg.passthrough?.root) : pkg.root;
-        if (root === undefined || !tree.entry(root)) { targets[target] = { available: false, reason: "native adapter missing" }; continue; }
-        if (pkg.requiresPlugins.length || pkg.components.hooks.length || (target === "codex" && pkg.format === "claude" && pkg.tokens.length)) {
-          targets[target] = { available: false, reason: "native installer does not support this package" }; continue;
+        if (root === undefined || !tree.entry(root)) { targets[target] = { available: false, reason: "native adapter missing", unsupported }; continue; }
+        if (pkg.components.hooks.length || (target === "codex" && pkg.format === "claude" && pkg.tokens.length)) {
+          targets[target] = { available: false, reason: "native installer does not support this package", unsupported }; continue;
         }
         const targetRoot = join(base, target);
         mkdirSync(targetRoot);
@@ -62,9 +65,12 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
         writeFileSync(manifestPath, json(data));
         const market = { name: `distro-${source.id}-${pkg.name}`, owner: { name: "agent-distro" }, plugins: [{ name: pkg.name, source: "./plugin" }] };
         write(join(targetRoot, target === "codex" ? ".agents/plugins/marketplace.json" : ".claude-plugin/marketplace.json"), json(market));
-        targets[target] = { available: true, path: target };
+        const metadata = { unsupported };
+        write(join(targetRoot, ".agent-distro-release.json"), json(metadata));
+        targets[target] = { available: true, path: target, ...metadata };
       }
       for (const target of ["opencode", "pi"] as const) {
+        if (pkg.requiresPlugins.length) { targets[target] = { available: false, reason: `unresolved plugin dependencies: ${pkg.requiresPlugins.join(", ")}`, unsupported: capabilities(pkg, target) }; continue; }
         const plan = planPortable(source, pkg, target, ROOT, tree);
         const targetRoot = join(base, target);
         for (const file of plan.files) {

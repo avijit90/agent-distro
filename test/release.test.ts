@@ -64,3 +64,48 @@ test("valid dotted source IDs and aliases produce the same output independent of
     assert.deepEqual(entries[0]!.refs, ["a", "z"]);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test("native release metadata discloses unsupported Codex components and commands", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "distro-release-"));
+  try {
+    const { tree, catalog } = fixture();
+    const pkg = catalog.sources[0]!.packages[0]!;
+    tree.addFile("agents/reviewer.md", "---\nname: reviewer\ndescription: Reviews\n---\nReview.\n");
+    tree.addFile("commands/review.md", "Review.\n");
+    const base = { name: "reviewer", path: "agents/reviewer.md", realPath: "agents/reviewer.md", entry: "agents/reviewer.md", linked: false, fileCount: 1, digest: "a".repeat(64) };
+    pkg.components.agents.push({ type: "agent", ...base });
+    pkg.extras.push({ kind: "command", name: "review", origin: "claude-code", purpose: "review", files: ["commands/review.md"], inline: false, requires: [] });
+    const dest = join(tmp, "out");
+    const entries = buildRelease(catalog, dest, () => tree);
+    const targets = entries[0]!.targets as Record<string, { unsupported: string[] }>;
+    assert.deepEqual(targets.codex!.unsupported, ["undecided command:review", "unsupported agent:reviewer"]);
+    const metadata = JSON.parse(readFileSync(join(dest, `packages/demo/demo/${commit}/codex/.agent-distro-release.json`), "utf8"));
+    assert.deepEqual(metadata.unsupported, targets.codex!.unsupported);
+    const index = JSON.parse(readFileSync(join(dest, "release.json"), "utf8"));
+    assert.deepEqual(index.packages[0].targets.codex.unsupported, targets.codex!.unsupported);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("unresolved plugin dependencies mark all targets unavailable without aborting other packages", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "distro-release-"));
+  try {
+    const { tree, catalog } = fixture();
+    const source = catalog.sources[0]!;
+    const dependent = structuredClone(source.packages[0]!);
+    dependent.name = "dependent";
+    dependent.requiresPlugins = ["other-plugin"];
+    source.packages.push(dependent);
+    const dest = join(tmp, "out");
+    const entries = buildRelease(catalog, dest, () => tree);
+    assert.equal(entries.length, 2);
+    const result = entries.find((e) => e.name === "dependent")!;
+    const targets = result.targets as Record<string, { available: boolean; reason?: string }>;
+    for (const target of ["claude-code", "codex", "opencode", "pi"]) {
+      assert.equal(targets[target]!.available, false);
+      assert.match(targets[target]!.reason!, /unresolved plugin dependencies: other-plugin/);
+    }
+    const regular = entries.find((e) => e.name === "demo")!;
+    assert.equal((regular.targets as Record<string, { available: boolean }>).pi!.available, true);
+    assert.equal(JSON.parse(readFileSync(join(dest, "release.json"), "utf8")).packages.length, 2);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
