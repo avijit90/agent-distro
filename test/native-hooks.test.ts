@@ -42,3 +42,11 @@ test("unsupported contracts, invalid paths and existing native hooks are refused
   tree.addFile("hooks/hooks.json", "{}");
   assert.throws(() => nativeHookPlan(tree,pkg,"","claude-code"), /already exists/);
 });
+
+
+test("Codex refuses a portable manifest with explicit OpenAI hook configuration", () => {
+  const { tree, pkg } = fixture();
+  tree.addFile("plugin.json", JSON.stringify({ name: "example", extensions: { "com.openai": { hooks: "./custom.json" } } }));
+  assert.throws(() => nativeHookPlan(tree, pkg, "", "codex"), /already exists/);
+  assert.equal(nativeHookPlan(tree, pkg, "", "claude-code").length, 1);
+});

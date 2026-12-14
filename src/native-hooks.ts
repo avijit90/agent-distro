@@ -18,6 +18,13 @@ export function nativeHookPlan(tree: SourceTree, pkg: Package, nativeRoot: strin
       if (value.hooks !== undefined) throw new Error("native hook configuration already exists");
     }
   }
+  if (target === "codex") {
+    const portableManifest = realpath(tree, at("plugin.json"));
+    if (portableManifest.ok && portableManifest.entry.type === "file") {
+      const value = JSON.parse(tree.read(portableManifest.path).toString("utf8")) as { extensions?: { "com.openai"?: { hooks?: unknown } } };
+      if (value.extensions?.["com.openai"]?.hooks !== undefined) throw new Error("native hook configuration already exists");
+    }
+  }
   const seen = new Set<string>();
   return pkg.components.hooks.map((hook) => {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(hook.name) || seen.has(hook.name)) throw new Error(`unsafe or duplicate hook name: ${hook.name}`);

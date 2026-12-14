@@ -10,7 +10,8 @@ package tag containing its built version and full source commit. Claude Code
 and Codex layouts contain their respective marketplace and plugin. OpenCode
 and Pi contain the portable builder's files. `release.json` records unavailable
 native adapters, unsupported portable components and configuration still
-needed by the host. Configuration paths use the explicit
+needed by the host. A Codex preview with portable hooks also reports
+`hookTrustRequired`; that flag does not assert that hooks are trusted or loaded. Configuration paths use the explicit
 `/__agent_distro_release_root__` token: a consumer must replace it with the
 absolute installed package path before applying configuration. OpenCode agent
 links are relative to their generated files.

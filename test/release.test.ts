@@ -129,3 +129,39 @@ test("relocated release Pi hook executes its packaged script", async () => {
     assert.deepEqual(await handler!({ toolName: "bash", input: { command: "example" } }), { block: true, reason: "release hook" });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test("release previews package native deny hooks and report Codex trust requirement", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "distro-release-"));
+  try {
+    const { tree, catalog } = fixture();
+    tree.addFile("components/hooks/guard/hook.yaml", "contract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\n");
+    tree.addFile("components/hooks/guard/check.cjs", "console.log(JSON.stringify({decision:'pass'}));\n");
+    const pkg = catalog.sources[0]!.packages[0]!;
+    pkg.components.hooks.push({ type:"hook", name:"guard", path:"components/hooks/guard", realPath:"components/hooks/guard", entry:"components/hooks/guard/hook.yaml", linked:false, fileCount:2, digest:"a".repeat(64), events:["before-tool-call"] });
+    const out = join(tmp, "out");
+    const entries = buildRelease(catalog, out, () => tree);
+    const targets = entries[0]!.targets as Record<string, { available: boolean; hookTrustRequired?: boolean; unsupported: string[] }>;
+    for (const target of ["claude-code", "codex"]) {
+      assert.equal(targets[target]!.available, true);
+      assert.ok(!targets[target]!.unsupported.includes("unsupported hook:guard"));
+      const root = join(out, `packages/demo/demo/${commit}`, target);
+      const hookConfig = JSON.parse(readFileSync(join(root, "plugin/hooks/hooks.json"), "utf8"));
+      assert.equal(hookConfig.hooks.PreToolUse.length, 1);
+      const metadata = JSON.parse(readFileSync(join(root, ".agent-distro-release.json"), "utf8"));
+      assert.equal(metadata.hookTrustRequired === true, target === "codex");
+    }
+    assert.equal(targets.codex!.hookTrustRequired, true);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("release preview refuses an unsupported native hook without affecting other packages", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "distro-release-"));
+  try {
+    const { tree, catalog } = fixture();
+    tree.addFile("components/hooks/guard/hook.yaml", "contract: lgtm\nrequirements: [resolved-deny-rule-snapshot]\n");
+    const pkg = catalog.sources[0]!.packages[0]!;
+    pkg.components.hooks.push({ type:"hook", name:"guard", path:"components/hooks/guard", realPath:"components/hooks/guard", entry:"components/hooks/guard/hook.yaml", linked:false, fileCount:1, digest:"a".repeat(64), events:["before-tool-call"] });
+    const targets = buildRelease(catalog, join(tmp,"out"), () => tree)[0]!.targets as Record<string, { available: boolean; reason?: string }>;
+    for (const target of ["claude-code", "codex"]) { assert.equal(targets[target]!.available, false); assert.match(targets[target]!.reason!, /unsupported hook/); }
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
