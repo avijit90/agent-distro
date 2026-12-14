@@ -63,3 +63,24 @@ test("mapped commands pass project preflight and sync into the OpenCode project"
     assert.match(readFileSync(join(project, ".opencode/commands/go.md"), "utf8"), /Review \$ARGUMENTS/);
   } finally { delete process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; }
 });
+
+test("Pi project lock and sync accept rules handled by its installer", { skip: process.env.DISTRO_PI_TESTS !== "1", timeout: 180000 }, () => {
+  isolateCache();
+  const old = { local: process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS, agent: process.env.PI_CODING_AGENT_DIR, offline: process.env.PI_OFFLINE };
+  process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = "1"; process.env.PI_OFFLINE = "1";
+  const repo = makeRepo({ "components/plugins/fixture/plugin.yaml": "name: fixture\ncomponents:\n  - components/rules/policy\n", "components/rules/policy/rules.md": "RULE_FIXTURE_MARKER\n" });
+  const commit = repo.commit("pin"); const root = tmp(); const catalog = join(root, "catalog"), project = join(root, "project"), agent = join(root, "agent");
+  mkdirSync(catalog); mkdirSync(project); mkdirSync(agent); process.env.PI_CODING_AGENT_DIR = agent;
+  writeFileSync(join(agent, "trust.json"), JSON.stringify({ [project]: true }));
+  try {
+    writeFileSync(join(project, "installs.yaml"), JSON.stringify({ version: 1, installs: [{ source: "fixture", name: "fixture", ref: "main", target: "pi" }] }));
+    writeFileSync(join(catalog, "sources.yaml"), JSON.stringify({ version: 1, sources: [{ id: "fixture", repo: repo.url, kind: "toolbox", ref: "main" }] }));
+    writeFileSync(join(catalog, "sources.lock"), serializeLock({ version: 1, locked: [{ source: "fixture", repo: repo.url, ref: "main", refKind: "branch", commit }] }));
+    projectLock(catalog, project);
+    const result = syncProject(project); assert.equal(result.ok, true, JSON.stringify(result));
+    assert.match(readFileSync(join(project, "AGENTS.md"), "utf8"), /RULE_FIXTURE_MARKER/);
+  } finally {
+    for (const [key, value] of [["DISTRO_PROJECT_ALLOW_LOCAL_REPOS", old.local], ["PI_CODING_AGENT_DIR", old.agent], ["PI_OFFLINE", old.offline]] as const) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    rmSync(root, { recursive: true, force: true });
+  }
+});

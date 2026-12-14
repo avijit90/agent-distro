@@ -24,7 +24,7 @@ export const sourceSchema = z
     /** set for forks: the repository this was forked from, so `outdated` can compare them (M7) */
     upstream: z.strictObject({ repo: repository, ref: refString.optional() }).optional(),
     /** Explicit fork version is <upstreamVersion>+<id>.<revision>. */
-    fork: z.strictObject({ upstreamVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/), revision: z.number().int().positive() }).optional(),
+    fork: z.strictObject({ upstreamVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/), revision: z.number().int().positive() }).optional(),
   })
   .superRefine((s, ctx) => {
     if (s.fork && !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(s.id)) ctx.addIssue({ code: "custom", path: ["id"], message: "fork source id must contain only nonempty semver build identifiers (letters, digits and hyphens)" });

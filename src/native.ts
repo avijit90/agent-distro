@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { buildFromDir } from "./catalog.ts";
 import { openTree } from "./git.ts";
-import { planPortable } from "./portable-build.ts";
+import { installedUnsupported, planPortable } from "./portable-build.ts";
 import { materialize } from "./materialize.ts";
 import { parse as parseToml } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
@@ -240,7 +240,7 @@ export function support(source: SourceResult, pkg: Package, target: Target): { s
       // Use the same planner as installation so preflight reports precisely what
       // that planner can translate, including conditional command mappings.
       const plan = planPortable(source, pkg, target, "/distro-preflight");
-      return { supported: true, dropped: plan.unsupported };
+      return { supported: true, dropped: installedUnsupported(plan, pkg, target) };
     } catch (error) {
       return { supported: false, dropped: capabilities(pkg, target), reason: (error as Error).message };
     }

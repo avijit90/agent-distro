@@ -7,6 +7,11 @@ import type { Package, SourceResult } from "./schemas/catalog.ts";
 
 export interface PortablePlan { files: { path: string; content: Buffer; mode: number }[]; unsupported: string[]; configuration: Record<string, unknown> }
 
+/** Pi's native installer contributes rules separately to AGENTS.md. */
+export function installedUnsupported(plan: PortablePlan, pkg: Package, target: "opencode" | "pi"): string[] {
+  return target === "pi" ? plan.unsupported.filter((item) => !pkg.components.rules.some((r) => item === `unsupported rule:${r.name}`)) : plan.unsupported;
+}
+
 function safePath(path: string): string {
   if (!path || path.split("/").some((s) => !s || s === "." || s === "..") || resolveWithin("", path) !== path) throw new Error(`unsafe path: ${path}`);
   return path;
@@ -109,8 +114,10 @@ export function planPortable(source: SourceResult, pkg: Package, target: "openco
   const instructions: string[] = [];
   for (const rule of pkg.components.rules) {
     name(rule.name);
-    if (target === "pi") { unsupported.push(`unsupported rule:${rule.name}`); copy(rule.path, `resources/rules/${rule.name}`); continue; }
     if (!rule.entry) throw new Error(`missing rule entry: ${rule.name}`);
+    const ruleEntry = realpath(tree, safePath(rule.entry));
+    if (!ruleEntry.ok || ruleEntry.entry.type !== "file") throw new Error(`missing rule entry: ${rule.name}`);
+    if (target === "pi") { unsupported.push(`unsupported rule:${rule.name}`); copy(rule.path, `resources/rules/${rule.name}`); continue; }
     copy(rule.entry, `rules/${rule.name}.md`);
     const ruleRoot = realpath(tree, safePath(rule.path));
     if (ruleRoot.ok && ruleRoot.entry.type === "dir") copy(rule.path, `resources/rules/${rule.name}`);

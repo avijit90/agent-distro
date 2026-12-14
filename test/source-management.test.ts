@@ -119,3 +119,10 @@ it("rejects fork IDs that cannot form semver build identifiers", async () => {
   for (const id of ["bad_id", "bad..id", "bad."]) assert.equal(sourceSchema.safeParse({ ...base, id }).success, false, id);
   assert.equal(sourceSchema.safeParse({ ...base, id: "good.fork-1" }).success, true);
 });
+
+it("validates fork upstream prereleases as semantic versions", async () => {
+  const { sourceSchema } = await import("../src/schemas/sources.ts");
+  const base = { id: "fork", repo: "/tmp/repo", ref: "main", kind: "claude-plugin", upstream: { repo: "/tmp/upstream" } };
+  for (const upstreamVersion of ["1.2.3-..", "1.2.3-01", "1.2.3-a..b", "1.2.3-", "01.2.3"]) assert.equal(sourceSchema.safeParse({ ...base, fork: { upstreamVersion, revision: 1 } }).success, false, upstreamVersion);
+  for (const upstreamVersion of ["1.2.3", "1.2.3-rc.1", "1.2.3-0", "1.2.3-01a"]) assert.equal(sourceSchema.safeParse({ ...base, fork: { upstreamVersion, revision: 1 } }).success, true, upstreamVersion);
+});
