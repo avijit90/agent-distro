@@ -16,7 +16,7 @@ absolute installed package path before applying configuration. OpenCode agent
 links are relative to their generated files.
 
 This is a build preview, not a publisher. There is no release branch workflow,
-ref update, tag conflict handling, or direct native installation guarantee yet.
+ref update or direct native installation guarantee yet.
 In particular, configuration contributions require an installer, and current
 hook/command behavior inherits the portable builders' current limitations.
 Gemini and agy are outside this preview. Do not advertise its output as a
@@ -24,10 +24,11 @@ published marketplace until those integration and native installation checks
 are complete.
 
 `npm run release:plan -- <output-dir>` builds deterministic, parentless Git
-commit objects for each package and compares their intended refs with `origin`.
+commit objects for each available package target and compares their intended refs with `origin`.
 It lists new and unchanged tags and refuses an existing tag with different
-content. Package tag components are UTF-8 hex encoded to accommodate valid
-catalog names that are not valid Git ref components. The planner writes Git
+content. Package tag identity components are UTF-8 hex encoded to accommodate valid
+catalog names that are not valid Git ref components. Each target tag points at its target layout as the Git root, including the Pi
+package manifest and native marketplace manifests. The planner writes Git
 objects but never refs. The `release preview` CI workflow runs these two steps
 on pull requests and pushes to main with read-only repository permissions. It
 is deliberately not a publishing workflow; branch updates and atomic push
