@@ -64,11 +64,11 @@ test("mapped commands pass project preflight and sync into the OpenCode project"
   } finally { delete process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS; }
 });
 
-test("Pi project lock and sync accept rules handled by its installer", { skip: process.env.DISTRO_PI_TESTS !== "1", timeout: 180000 }, () => {
+test("Pi project lock and sync accept supported rules and hooks", { skip: process.env.DISTRO_PI_TESTS !== "1", timeout: 180000 }, () => {
   isolateCache();
   const old = { local: process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS, agent: process.env.PI_CODING_AGENT_DIR, offline: process.env.PI_OFFLINE };
   process.env.DISTRO_PROJECT_ALLOW_LOCAL_REPOS = "1"; process.env.PI_OFFLINE = "1";
-  const repo = makeRepo({ "components/plugins/fixture/plugin.yaml": "name: fixture\ncomponents:\n  - components/rules/policy\n", "components/rules/policy/rules.md": "RULE_FIXTURE_MARKER\n" });
+  const repo = makeRepo({ "components/plugins/fixture/plugin.yaml": "name: fixture\ncomponents:\n  - components/rules/policy\n  - components/hooks/guard\n", "components/rules/policy/rules.md": "RULE_FIXTURE_MARKER\n", "components/hooks/guard/hook.yaml": "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: guard.cjs\n", "components/hooks/guard/guard.cjs": "console.log(JSON.stringify({decision: 'pass'}));\n" });
   const commit = repo.commit("pin"); const root = tmp(); const catalog = join(root, "catalog"), project = join(root, "project"), agent = join(root, "agent");
   mkdirSync(catalog); mkdirSync(project); mkdirSync(agent); process.env.PI_CODING_AGENT_DIR = agent;
   writeFileSync(join(agent, "trust.json"), JSON.stringify({ [project]: true }));

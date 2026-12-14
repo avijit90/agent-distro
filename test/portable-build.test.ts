@@ -100,3 +100,39 @@ test("maps plain commands to native prompts and refuses target-specific syntax",
   assert.ok(pi.unsupported.includes("undecided command:unsafe"));
   assert.ok(pi.unsupported.includes("undecided command:indexed"));
 });
+
+test("Pi portable deny/pass wrapper enforces decisions and fails closed", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { dirname, join } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const { tree, pkg, source } = fixture();
+  tree.addFile("components/hooks/guard/hook.yaml", "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\n");
+  tree.addFile("components/hooks/guard/check.cjs", "const x=JSON.parse(require('fs').readFileSync(0,'utf8')); if(x.input.command==='bad') console.log(JSON.stringify({decision:'deny',reason:'no'})); else if(x.input.command==='malformed') console.log('bad'); else if(x.input.command==='error') process.exit(1); else console.log(JSON.stringify({decision:'pass'}));");
+  pkg.components.hooks.push({ type: "hook", ...base("guard", "components/hooks/guard", "components/hooks/guard/hook.yaml"), events: ["before-tool-call"] });
+  const dir = mkdtempSync(join(tmpdir(), "distro-hook-test-"));
+  try {
+    const plan = planPortable(source, pkg, "pi", "/nonexistent/release-builder-path", tree);
+    assert.ok(!plan.unsupported.includes("unsupported hook:guard"));
+    for (const f of plan.files) { const path = join(dir, f.path); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, f.content); chmodSync(path, f.mode); }
+    const manifest = JSON.parse(plan.files.find((f) => f.path === "package.json")!.content.toString());
+    assert.deepEqual(manifest.pi.extensions, ["./extensions/guard.ts"]);
+    let handler: ((event: unknown) => Promise<unknown>) | undefined;
+    const extension = await import(pathToFileURL(join(dir, "extensions/guard.ts")).href);
+    extension.default({ on: (_event: string, fn: typeof handler) => { handler = fn; } });
+    assert.deepEqual(await handler!({ toolName: "bash", input: { command: "bad" } }), { block: true, reason: "no" });
+    assert.equal(await handler!({ toolName: "bash", input: { command: "ok" } }), undefined);
+    for (const command of ["malformed", "error"]) assert.deepEqual(await handler!({ toolName: "bash", input: { command } }), { block: true, reason: "Portable hook failed or returned invalid output" });
+    assert.ok(planPortable(source, pkg, "opencode", dir, tree).unsupported.includes("unsupported hook:guard"));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("other hook contracts remain unsupported and unsafe portable entries are refused", () => {
+  const { tree, pkg, source } = fixture();
+  tree.addFile("components/hooks/lgtm/hook.yaml", "name: lgtm\nevent: before-tool-call\nrequirements: [resolved-deny-rule-snapshot]\nentrypoint: check.cjs\n");
+  tree.addFile("components/hooks/lgtm/check.cjs", "");
+  pkg.components.hooks.push({ type: "hook", ...base("lgtm", "components/hooks/lgtm", "components/hooks/lgtm/hook.yaml"), events: ["before-tool-call"] });
+  assert.ok(planPortable(source, pkg, "pi", "/tmp/target", tree).unsupported.includes("unsupported hook:lgtm"));
+  tree.addFile("components/hooks/lgtm/hook.yaml", "name: lgtm\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: ../../outside.cjs\n");
+  assert.throws(() => planPortable(source, pkg, "pi", "/tmp/target", tree), /unsafe path/);
+});

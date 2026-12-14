@@ -178,8 +178,30 @@ export function planPortable(source: SourceResult, pkg: Package, target: "openco
     }
     if (!mapped) { unsupported.push(`undecided ${e.kind}:${e.name}`); for (const p of e.files) copy(safePath(p), `resources/extras/${name(e.kind)}/${name(e.name)}/${safePath(p)}`); }
   }
-  for (const hook of pkg.components.hooks) { unsupported.push(`unsupported hook:${hook.name}`); if (realpath(tree, safePath(hook.path)).ok) copy(hook.path, `resources/hooks/${name(hook.name)}`); }
+  const extensions: string[] = [];
+  for (const hook of pkg.components.hooks) {
+    name(hook.name);
+    const root = realpath(tree, safePath(hook.path));
+    if (!root.ok || root.entry.type !== "dir") { unsupported.push(`unsupported hook:${hook.name}`); continue; }
+    const dest = `resources/hooks/${hook.name}`;
+    copy(hook.path, dest);
+    const manifest = hook.entry ? realpath(tree, safePath(hook.entry)) : undefined;
+    const doc = manifest?.ok && manifest.entry.type === "file" ? object(parse(tree.read(manifest.path).toString("utf8"))) : undefined;
+    // Only an explicit contract opts into executing a hook. In particular, lgtm
+    // has a different allow/deny/defer input and must never be treated as this one.
+    if (target !== "pi" || !doc || doc.contract !== "distro-deny-pass-v1") { unsupported.push(`unsupported hook:${hook.name}`); continue; }
+    if (doc.requirements !== undefined && (!Array.isArray(doc.requirements) || doc.requirements.length > 0)) { unsupported.push(`unsupported hook:${hook.name}`); continue; }
+    if (doc.event !== "before-tool-call" || doc.runtime !== "node" || typeof doc.entrypoint !== "string") throw new Error(`invalid portable hook manifest: ${hook.name}`);
+    const rel = safePath(doc.entrypoint.replace(/^\.\//, ""));
+    if (!/\.(?:cjs|mjs|js)$/.test(rel)) throw new Error(`invalid portable hook entrypoint: ${hook.name}`);
+    const script = realpath(tree, `${root.path}/${rel}`);
+    if (!script.ok || script.entry.type !== "file" || !script.path.startsWith(root.path + "/")) throw new Error(`portable hook entrypoint escapes component: ${hook.name}`);
+    const extension = `extensions/${hook.name}.ts`;
+    const relativeHook = `../${dest}/${rel.split("/").map(encodeURIComponent).join("/")}`;
+    add(extension, `import { execFileSync } from "node:child_process";\nimport { fileURLToPath } from "node:url";\nconst hookPath = fileURLToPath(new URL(${JSON.stringify(relativeHook)}, import.meta.url));\nexport default function (pi) {\n  pi.on("tool_call", async (event) => {\n    try {\n      if (!event || typeof event.toolName !== "string" || !event.input || typeof event.input !== "object" || Array.isArray(event.input)) throw new Error("invalid tool call");\n      const output = execFileSync("node", [hookPath], { input: JSON.stringify({ tool: event.toolName, input: event.input }), encoding: "utf8", timeout: 3000, maxBuffer: 65536, stdio: ["pipe", "pipe", "pipe"] });\n      const result = JSON.parse(output);\n      if (!result || typeof result !== "object" || Array.isArray(result) || (result.decision !== "pass" && result.decision !== "deny") || (result.reason !== undefined && typeof result.reason !== "string")) throw new Error("invalid response");\n      if (result.decision === "deny") return { block: true, reason: result.reason || "Blocked by portable hook" };\n    } catch { return { block: true, reason: "Portable hook failed or returned invalid output" }; }\n  });\n}\n`);
+    extensions.push(`./${extension}`);
+  }
   for (const style of pkg.components.outputStyles) { unsupported.push(`unsupported output-style:${style.name}`); if (realpath(tree, safePath(style.path)).ok) copy(style.path, `resources/output-styles/${name(style.name)}`); }
-  if (target === "pi") add("package.json", JSON.stringify({ name: name(pkg.name), version: pkg.builtVersion, keywords: ["pi-package"], pi: { skills: ["./skills"], ...(hasPrompts ? { prompts: ["./prompts"] } : {}) } }, null, 2) + "\n");
+  if (target === "pi") add("package.json", JSON.stringify({ name: name(pkg.name), version: pkg.builtVersion, keywords: ["pi-package"], pi: { skills: ["./skills"], ...(hasPrompts ? { prompts: ["./prompts"] } : {}), ...(extensions.length ? { extensions } : {}) } }, null, 2) + "\n");
   return { files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)), unsupported, configuration };
 }
