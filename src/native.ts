@@ -21,12 +21,25 @@ function home(target: Target): string {
   return resolve(target === "codex" ? process.env.CODEX_HOME ?? join(homedir(), ".codex") : process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"));
 }
 function read(path: string): string { return existsSync(path) ? readFileSync(path, "utf8") : ""; }
-function atomic(path: string, text: string): void {
+function atomic(path: string, text: string, expected?: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const existing = existsSync(path) ? lstatSync(path) : undefined;
   if (existing && !existing.isFile()) throw new Error(`refusing to replace non-regular file: ${path}`);
   const temp = `${path}.${randomUUID()}.tmp`;
-  try { writeFileSync(temp, text, { flag: "wx", mode: existing ? existing.mode & 0o777 : 0o600 }); renameSync(temp, path); } finally { rmSync(temp, { force: true }); }
+  try {
+    writeFileSync(temp, text, { flag: "wx", mode: existing ? existing.mode & 0o777 : 0o600 });
+    if (expected !== undefined && read(path) !== expected) throw new Error(`configuration changed concurrently: ${path}`);
+    renameSync(temp, path);
+  } finally { rmSync(temp, { force: true }); }
+}
+function mutationStep<T>(journal: string | undefined, label: string, action: () => T): T {
+  if (!journal) return action();
+  const record = JSON.parse(read(journal)) as { stage: string; completed?: string[] };
+  record.stage = `${label}:pending`; atomic(journal, JSON.stringify(record, null, 2));
+  const result = action();
+  record.completed = [...(record.completed ?? []), label]; record.stage = `${label}:complete`;
+  atomic(journal, JSON.stringify(record, null, 2));
+  return result;
 }
 function stateFile(target: Target): string { return join(home(target), "agent-distro", "state.json"); }
 function readState(target: Target): State {
@@ -61,7 +74,9 @@ function marketplaces(target: Target, cwd: string): Native[] {
   if (Array.isArray(data)) return data;
   if (!Array.isArray(data.marketplaces)) throw new Error("invalid marketplace listing"); return data.marketplaces;
 }
-function transition(target: Target, args: string[], cwd: string): Native[] { invoke(target, args, cwd); return listing(target, cwd); }
+function transition(target: Target, args: string[], cwd: string, journal?: string): Native[] {
+  return mutationStep(journal, `${target} ${args.join(" ")}`, () => { invoke(target, args, cwd); return listing(target, cwd); });
+}
 function key(o: Options): string | undefined { return o.scope === "project" ? realpathSync(o.project) : undefined; }
 function same(r: Receipt, o: Options, project: string | undefined): boolean { return r.name === o.name && (!o.source || r.source === o.source) && r.scope === o.scope && r.project === project; }
 function nativeId(n: Native): unknown { return n.id ?? n.pluginId; }
@@ -71,6 +86,15 @@ function projectEnabled(n: Native, project: string | undefined, target: Target):
 }
 function nativeMatches(rows: Native[], receipt: Receipt, target: Target): boolean {
   return rows.some((n) => nativeId(n) === receipt.id && n.version === receipt.version && projectEnabled(n, receipt.project, target));
+}
+function scopeMatches(receipt: Receipt, target: Target, receipts: Receipt[]): boolean {
+  if (target !== "codex") return true;
+  if (enabled(join(home(target), "config.toml"), receipt.id) !== receipts.some((r) => r.id === receipt.id && r.scope === "user")) return false;
+  if (receipt.project) {
+    try { requireTrust(receipt.project); } catch { return false; }
+    if (enabled(join(receipt.project, ".codex", "config.toml"), receipt.id) !== true) return false;
+  }
+  return true;
 }
 function sectionName(header: string, prefix: string): string | undefined {
   const m = new RegExp(`^\\[${prefix}\\.("(?:[^"\\\\]|\\\\.)*"|[A-Za-z0-9_-]+)\\]\\s*(?:#.*)?$`).exec(header.trim());
@@ -117,25 +141,47 @@ function editEnabled(original: string, id: string, value: boolean | undefined): 
   if (!isDeepStrictEqual(parseToml(result), expected)) throw new Error(`unsafe TOML edit refused for ${id}`);
   return result;
 }
-function setEnabled(path: string, id: string, value: boolean | undefined): void {
+function setEnabled(path: string, id: string, value: boolean | undefined, journal?: string): void {
   const original = read(path); const result = editEnabled(original, id, value);
   if (read(path) !== original) throw new Error(`configuration changed concurrently: ${path}`);
-  atomic(path, result);
+  mutationStep(journal, `config ${path}`, () => atomic(path, result, original));
 }
 function requireTrust(project: string): void {
   const config = parseToml(read(join(home("codex"), "config.toml")));
   const projects = config.projects as Record<string, { trust_level?: unknown }> | undefined;
   if (projects?.[project]?.trust_level !== "trusted") throw new Error(`Codex project is not persistently trusted: ${project}; trust it in Codex before installation`);
 }
-function rejectUnownedProjects(id: string, receipts: Receipt[]): void {
+function rejectUnownedProjects(id: string, receipts: Receipt[], deep = false): void {
   const config = parseToml(read(join(home("codex"), "config.toml")));
   const projects = config.projects;
   if (!projects || typeof projects !== "object" || Array.isArray(projects)) return;
-  for (const path of Object.keys(projects)) {
-    if (!existsSync(path)) continue;
-    const project = realpathSync(path);
-    if (enabled(join(project, ".codex", "config.toml"), id) === true && !receipts.some((r) => r.project === project)) throw new Error(`unowned project ${project} enables ${id}`);
+  const roots = new Set([...Object.keys(projects), ...receipts.flatMap((r) => r.project ? [r.project] : [])]);
+  if (deep) for (const root of [...roots]) {
+    if (!existsSync(root)) continue;
+    try {
+      const worktrees = execFileSync("git", ["-c", "core.fsmonitor=false", "-C", root, "worktree", "list", "--porcelain", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      for (const record of worktrees.split("\0")) if (record.startsWith("worktree ")) roots.add(record.slice(9));
+    } catch { /* not every trusted directory is a Git checkout */ }
   }
+  const inspect = (path: string): void => {
+    if (!existsSync(path)) return;
+    const project = realpathSync(path);
+    if (join(project, ".codex", "config.toml") === join(home("codex"), "config.toml")) return;
+    if (enabled(join(project, ".codex", "config.toml"), id) === true && !receipts.some((r) => r.project === project)) throw new Error(`unowned project ${project} enables ${id}`);
+  };
+  if (!deep) { for (const path of roots) inspect(path); return; }
+  const visited = new Set<string>();
+  const visit = (path: string): void => {
+    if (!existsSync(path)) return;
+    const real = realpathSync(path);
+    if (visited.has(real)) return;
+    if (visited.size >= 20000) throw new Error("cannot establish shared plugin ownership: project scan limit reached");
+    visited.add(real); inspect(real);
+    for (const entry of readdirSync(real, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name !== ".git" && entry.name !== ".codex") visit(join(real, entry.name));
+    }
+  };
+  for (const root of roots) visit(root);
 }
 function buildDigest(path: string): string {
   const hash = createHash("sha256");
@@ -201,9 +247,10 @@ function build(o: Options, source: SourceResult, pkg: Package, marketplace: stri
     return { path, version };
   } catch (e) { rmSync(path, { recursive: true, force: true }); throw e; }
 }
-export function status(o: Options): { receipts: (Receipt & { active: boolean })[]; native: Native[] } {
+export function status(o: Options): { receipts: (Receipt & { active: boolean; effectiveActive: boolean })[]; native: Native[] } {
   const project = key(o); const rows = listing(o.target, project ?? (existsSync(home(o.target)) ? home(o.target) : o.project));
-  return { receipts: readState(o.target).receipts.filter((r) => same(r, o, project)).map((r) => ({ ...r, active: nativeMatches(rows, r, o.target) })), native: rows };
+  const state = readState(o.target);
+  return { receipts: state.receipts.filter((r) => same(r, o, project)).map((r) => ({ ...r, effectiveActive: nativeMatches(rows, r, o.target), active: nativeMatches(rows, r, o.target) && scopeMatches(r, o.target, state.receipts) })), native: rows };
 }
 export function install(o: Options): { receipt: Receipt; dropped: string[] } {
   const project = key(o); if (o.target === "codex" && project) requireTrust(project);
@@ -227,36 +274,38 @@ export function install(o: Options): { receipt: Receipt; dropped: string[] } {
     if (!related.length && native.some((n) => nativeId(n) === id)) throw new Error(`plugin ${id} exists without an ownership receipt`);
     if (related.length && !market) throw new Error(`marketplace ${marketplace} is missing; reconcile native state first`);
     if (previous && !nativeMatches(native, previous, o.target)) throw new Error(`native state drift for ${id}; reconcile before changing it`);
-    if (previous && previous.commit === source.commit) return { receipt: previous, dropped };
     if (o.target === "codex") {
-      rejectUnownedProjects(id, related);
+      rejectUnownedProjects(id, related, Boolean(previous && previous.commit !== source.commit));
       const global = enabled(join(home(o.target), "config.toml"), id);
       if (!related.length && global !== undefined) throw new Error(`unowned user setting for ${id} exists`);
       if (related.length && global !== related.some((r) => r.scope === "user")) throw new Error(`user setting for ${id} was edited`);
+      for (const receipt of related) if (receipt.project && !scopeMatches(receipt, o.target, related)) throw new Error(`owned project setting or trust was edited: ${receipt.project}`);
       if (project && !previous && enabled(join(project, ".codex", "config.toml"), id) !== undefined) throw new Error(`unowned project setting for ${id} exists`);
       editEnabled(read(join(home(o.target), "config.toml")), id, project ? related.some((r) => r.scope === "user") : true);
       if (project) editEnabled(read(join(project, ".codex", "config.toml")), id, true);
     }
+    if (previous && previous.commit === source.commit) return { receipt: previous, dropped };
     const shared = related.find((r) => r.commit === source.commit);
     const built = shared ? { path: shared.build, version: shared.version } : build(o, source, pkg, marketplace);
     const receipt: Receipt = { source: source.id, name: pkg.name, marketplace, id, ref: source.ref, commit: source.commit, version: built.version, scope: o.scope, ...(project ? { project } : {}), build: built.path, buildDigest: buildDigest(built.path) };
-    atomic(journal, JSON.stringify({ operation: "install", receipt, previous, stage: "started" }, null, 2));
+    const before = o.target === "codex" ? { userEnabled: enabled(join(home(o.target), "config.toml"), id) ?? null, projectEnabled: project ? enabled(join(project, ".codex", "config.toml"), id) ?? null : null } : undefined;
+    atomic(journal, JSON.stringify({ operation: "install", receipt, previous, before, stage: "started", completed: [] }, null, 2));
     if (previous && previous.commit !== source.commit) {
-      if (o.target === "codex") transition(o.target, ["plugin", "remove", id, "--json"], cwd);
-      else transition(o.target, ["plugin", "uninstall", id, "--scope", o.scope], cwd);
-      transition(o.target, ["plugin", "marketplace", "remove", marketplace], cwd);
+      if (o.target === "codex") transition(o.target, ["plugin", "remove", id, "--json"], cwd, journal);
+      else transition(o.target, ["plugin", "uninstall", id, "--scope", o.scope], cwd, journal);
+      transition(o.target, ["plugin", "marketplace", "remove", marketplace], cwd, journal);
     }
     if (!related.length || previous && previous.commit !== source.commit) {
-      transition(o.target, o.target === "codex" ? ["plugin", "marketplace", "add", built.path, "--json"] : ["plugin", "marketplace", "add", built.path, "--scope", o.scope], cwd);
+      transition(o.target, o.target === "codex" ? ["plugin", "marketplace", "add", built.path, "--json"] : ["plugin", "marketplace", "add", built.path, "--scope", o.scope], cwd, journal);
     }
     if (o.target === "codex") {
       const globalConfig = join(home(o.target), "config.toml");
-      if (!related.length || previous) transition(o.target, ["plugin", "add", id, "--json"], cwd);
+      if (!related.length || previous) transition(o.target, ["plugin", "add", id, "--json"], cwd, journal);
       if (project) {
-        if (!related.some((r) => r.scope === "user")) { setEnabled(globalConfig, id, false); listing(o.target, cwd); }
-        setEnabled(join(project, ".codex", "config.toml"), id, true); listing(o.target, cwd);
-      } else { setEnabled(globalConfig, id, true); listing(o.target, cwd); }
-    } else transition(o.target, ["plugin", "install", id, "--scope", o.scope], cwd);
+        if (!related.some((r) => r.scope === "user")) { setEnabled(globalConfig, id, false, journal); listing(o.target, cwd); }
+        setEnabled(join(project, ".codex", "config.toml"), id, true, journal); listing(o.target, cwd);
+      } else { setEnabled(globalConfig, id, true, journal); listing(o.target, cwd); }
+    } else transition(o.target, ["plugin", "install", id, "--scope", o.scope], cwd, journal);
     const final = listing(o.target, cwd); if (!nativeMatches(final, receipt, o.target)) throw new Error(`native listing does not confirm ${id} ${receipt.version} at ${o.scope}`);
     state.receipts = [...state.receipts.filter((r) => r !== previous), receipt]; atomic(stateFile(o.target), JSON.stringify(state, null, 2) + "\n"); rmSync(journal); return { receipt, dropped };
   });
@@ -275,7 +324,7 @@ export function uninstall(o: Options): { removed: Receipt } {
     const market = marketplaces(o.target, cwd).find((m) => m.name === receipt.marketplace);
     if (!market || (o.target === "codex" ? market.root : market.path) !== receipt.build) throw new Error(`marketplace ${receipt.marketplace} was removed or edited`);
     if (o.target === "codex") {
-      rejectUnownedProjects(receipt.id, [receipt, ...others]);
+      rejectUnownedProjects(receipt.id, [receipt, ...others], others.length === 0);
       if (enabled(join(home(o.target), "config.toml"), receipt.id) !== state.receipts.some((r) => r.id === receipt.id && r.scope === "user")) throw new Error(`user setting for ${receipt.id} was edited`);
       if (project) {
         const file = join(project, ".codex", "config.toml"); const table = tomlKey(read(file), "plugins", receipt.id, "enabled");
@@ -284,13 +333,14 @@ export function uninstall(o: Options): { removed: Receipt } {
       }
       else if (others.length) editEnabled(read(join(home(o.target), "config.toml")), receipt.id, false);
     }
-    atomic(journal, JSON.stringify({ operation: "uninstall", receipt, stage: "started" }, null, 2));
+    const before = o.target === "codex" ? { userEnabled: enabled(join(home(o.target), "config.toml"), receipt.id) ?? null, projectEnabled: project ? enabled(join(project, ".codex", "config.toml"), receipt.id) ?? null : null } : undefined;
+    atomic(journal, JSON.stringify({ operation: "uninstall", receipt, before, stage: "started", completed: [] }, null, 2));
     if (o.target === "codex") {
-      if (project) { const file = join(project, ".codex", "config.toml"); if (enabled(file, receipt.id) !== true) throw new Error(`owned project setting was edited: ${file}`); setEnabled(file, receipt.id, undefined); listing(o.target, cwd); }
-      else if (others.length) { setEnabled(join(home(o.target), "config.toml"), receipt.id, false); listing(o.target, cwd); }
-      if (!others.length) transition(o.target, ["plugin", "remove", receipt.id, "--json"], cwd);
-    } else transition(o.target, ["plugin", "uninstall", receipt.id, "--scope", o.scope], cwd);
-    if (!others.length) transition(o.target, ["plugin", "marketplace", "remove", receipt.marketplace], cwd);
+      if (project) { const file = join(project, ".codex", "config.toml"); if (enabled(file, receipt.id) !== true) throw new Error(`owned project setting was edited: ${file}`); setEnabled(file, receipt.id, undefined, journal); listing(o.target, cwd); }
+      else if (others.length) { setEnabled(join(home(o.target), "config.toml"), receipt.id, false, journal); listing(o.target, cwd); }
+      if (!others.length) transition(o.target, ["plugin", "remove", receipt.id, "--json"], cwd, journal);
+    } else transition(o.target, ["plugin", "uninstall", receipt.id, "--scope", o.scope], cwd, journal);
+    if (!others.length) transition(o.target, ["plugin", "marketplace", "remove", receipt.marketplace], cwd, journal);
     const after = listing(o.target, cwd); if (nativeMatches(after, receipt, o.target) && !(o.target === "codex" && project && others.some((r) => r.scope === "user"))) throw new Error(`native listing still reports ${receipt.id} active`);
     state.receipts = state.receipts.filter((r) => r !== receipt); atomic(stateFile(o.target), JSON.stringify(state, null, 2) + "\n"); rmSync(journal); return { removed: receipt };
   });

@@ -45,6 +45,16 @@ test("native clients install, refuse conflicting pins, downgrade and uninstall",
       assert.match(run(target, "uninstall", "user", "new", true).error.message, /owned build was edited/);
       writeFileSync(manifest, unchanged);
       assert.equal(run(target, "install", "project").result.receipt.version, "2.0.0");
+      if (target === "codex") {
+        const file = join(project, ".codex", "config.toml");
+        const original = readFileSync(file, "utf8");
+        writeFileSync(file, original.replace("enabled = true\n", ""));
+        const drift = run(target, "status", "project").result.receipts[0];
+        assert.equal(drift.effectiveActive, true, "user-wide activation still makes the native effective flag true");
+        assert.equal(drift.active, false, "effective activation cannot mask missing project ownership");
+        assert.match(run(target, "install", "project", "new", true).error.message, /owned project setting/);
+        writeFileSync(file, original);
+      }
       assert.match(run(target, "install", "project", "old", true).error.message, /another scope/);
       assert.equal(run(target, "uninstall", "project").ok, true);
       assert.equal(run(target, "install", "user", "old").result.receipt.version, "1.0.0");
@@ -60,6 +70,30 @@ test("native clients install, refuse conflicting pins, downgrade and uninstall",
       assert.equal(run(target, "install", "user").ok, true);
       assert.equal(run(target, "uninstall", "user").ok, true);
       assert.equal(run(target, "status", "project").result.receipts[0].active, true);
+      if (target === "codex") {
+        const globalFile = join(codex, "config.toml");
+        const global = readFileSync(globalFile, "utf8");
+        writeFileSync(globalFile, global.replace("enabled = false", "enabled = true"));
+        const drift = run(target, "status", "project").result.receipts[0];
+        assert.equal(drift.effectiveActive, true);
+        assert.equal(drift.active, false, "project-only receipt must detect user-wide activation drift");
+        assert.match(run(target, "install", "project", "new", true).error.message, /user setting/);
+        writeFileSync(globalFile, global);
+        const nested = join(project, "nested");
+        mkdirSync(join(nested, ".codex"), { recursive: true });
+        writeFileSync(join(nested, ".codex", "config.toml"), `[plugins.${JSON.stringify(installed.id)}]\nenabled = true\n`);
+        const projectConfig = join(project, ".codex", "config.toml");
+        const projectText = readFileSync(projectConfig, "utf8");
+        writeFileSync(projectConfig, projectText.replace("enabled = true", "enabled = false"));
+        const nestedList = JSON.parse(execFileSync("codex", ["plugin", "list", "--json"], { env, cwd: nested, encoding: "utf8" }));
+        const parentList = JSON.parse(execFileSync("codex", ["plugin", "list", "--json"], { env, cwd: project, encoding: "utf8" }));
+        assert.equal(parentList.installed.find((p: any) => p.pluginId === installed.id).enabled, false);
+        assert.equal(nestedList.installed.find((p: any) => p.pluginId === installed.id).enabled, true, "nested configuration inherits native trust without an explicit trust key");
+        writeFileSync(projectConfig, projectText);
+        assert.match(run(target, "uninstall", "project", "new", true).error.message, /unowned project.*nested/);
+        assert.equal(run(target, "status", "project").result.receipts[0].active, true, "refused removal leaves the owned install intact");
+        rmSync(nested, { recursive: true });
+      }
       assert.equal(run(target, "uninstall", "project").ok, true);
     }
     assert.match(readFileSync(join(codex, "config.toml"), "utf8"), /# retained\nmodel = "example"/);
@@ -113,7 +147,10 @@ test("native mutation failure leaves recovery information and no successful rece
     assert.equal(list.packages[0].commit, commit);
     assert.throws(() => cmd("install"), (e: any) => /injected failure/.test(e.stdout));
     assert.equal(existsSync(join(home, "agent-distro", "state.json")), false);
-    assert.equal(JSON.parse(readFileSync(join(home, "agent-distro", "recovery.json"), "utf8")).operation, "install");
+    const recovery = JSON.parse(readFileSync(join(home, "agent-distro", "recovery.json"), "utf8"));
+    assert.equal(recovery.operation, "install");
+    assert.match(recovery.stage, /plugin marketplace add.*:pending$/);
+    assert.deepEqual(recovery.completed, []);
     writeFileSync(join(home, "agent-distro", "state.json"), JSON.stringify({ version: 1, receipts: [{ source: "fixture", name: "fixture", marketplace: "test", id: "fixture@test", ref: commit, commit, version: "1.0.0", scope: "user", build: "/missing" }] }));
     assert.equal(JSON.parse(cmd("status")).result.receipts[0].active, false);
   } finally { rmSync(temp, { recursive: true, force: true }); rmSync(repo.dir, { recursive: true, force: true }); }
