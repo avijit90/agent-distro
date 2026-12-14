@@ -1,0 +1,14 @@
+# Sources agent-distro catalogs. Each ref is resolved to a commit in sources.lock (`distro lock`).
+version: 1
+sources:
+  - id: mattpocock-skills
+    repo: mattpocock/skills
+    kind: claude-marketplace
+    description: Matt Pocock's agent skills, a Claude Code plugin marketplace. Every release tag from v1.2.3 to v1.3.2.
+    refs: [v1.3.2, v1.3.1, v1.3.0, v1.2.3]
+  - id: agent-toolbox
+    repo: avijit90/agent-toolbox
+    kind: toolbox
+    description: Portable components with a generated Claude Code adapter. Pinned to a commit; the manifests carry no version.
+    ref: 9e2a81dffabde655f5b69aca3c649e9bfe8e2306
+    plugins: [standard-docs, authoring-kit, workspace-kit]

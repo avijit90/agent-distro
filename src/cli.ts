@@ -1,0 +1,216 @@
+#!/usr/bin/env node
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { buildFromDir, summarize } from "./catalog.ts";
+import { ConfigError, loadLock, loadSources, serializeLock, writeLock } from "./config.ts";
+import { GitError } from "./git.ts";
+import { extraKindsIn, seedMissingKinds, validateExtras, validateKinds, writeExtras, toExtraFile, serializeExtra, extraCollisions, listExtraFiles } from "./kinds.ts";
+import { buildLock, diffLock } from "./lock.ts";
+import { CatalogError } from "./catalog.ts";
+import { join } from "node:path";
+
+interface Args {
+  command?: string;
+  flags: Map<string, string | true>;
+  positionals: string[];
+}
+
+const VALUE_FLAGS = new Set(["dir", "source", "ref"]);
+const BOOL_FLAGS = new Set(["json", "check", "write", "help", "version", "allow-moved-tags"]);
+
+export function parseArgs(argv: string[]): Args {
+  const flags = new Map<string, string | true>();
+  const positionals: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a.startsWith("--")) {
+      const [k, inline] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
+      if (VALUE_FLAGS.has(k)) {
+        const v = inline ?? argv[++i];
+        if (v === undefined || v.startsWith("--")) throw new UsageError(`--${k} needs a value`);
+        flags.set(k, v);
+      } else if (BOOL_FLAGS.has(k)) {
+        if (inline !== undefined) throw new UsageError(`--${k} does not accept a value`);
+        flags.set(k, true);
+      }
+      else throw new UsageError(`unknown flag --${k}`);
+    } else positionals.push(a);
+  }
+  return { command: positionals.shift(), flags, positionals };
+}
+
+class UsageError extends Error {}
+
+const HELP = `distro: one marketplace and installer for coding-agent extensions (M1: catalog)
+
+Usage: distro <command> [flags]
+
+Commands:
+  lock       Resolve every ref in sources.yaml to a commit and write sources.lock
+               --check   resolve again and fail if sources.lock would change
+               --allow-moved-tags   explicitly accept a changed release tag
+  catalog    Normalize the locked sources into core types and extras
+               --source <id>  --ref <ref>  limit what is read
+               --write        also write extras/<kind>/<name>/extra.yaml and seed missing kinds/<kind>.yaml
+               --check        fail if extras/ or kinds/ differ from what the locked sources produce
+  validate   Check sources.yaml, sources.lock, kinds/*.yaml and extras/**/extra.yaml against their schemas
+
+Global flags:
+  --dir <path>   folder holding sources.yaml (default: current directory)
+  --json         machine-readable output on stdout; every command supports it
+  --help, --version
+`;
+
+type Out = { ok: boolean; [k: string]: unknown };
+
+function emit(json: boolean, out: Out, human: string[]): void {
+  if (json) process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+  else process.stdout.write(`${human.join("\n")}\n`);
+}
+
+export function run(argv: string[]): number {
+  let args: Args;
+  try {
+    args = parseArgs(argv);
+  } catch (e) {
+    if (argv.includes("--json")) emit(true, { ok: false, error: { code: "usage", message: (e as Error).message } }, []);
+    else process.stderr.write(`${(e as Error).message}\n\n${HELP}`);
+    return 2;
+  }
+  const json = args.flags.has("json");
+  if (args.flags.has("version")) {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    emit(json, { ok: true, version: pkg.version }, [pkg.version]);
+    return 0;
+  }
+  if (!args.command || args.flags.has("help") || args.command === "help") {
+    const ok = Boolean(args.command || args.flags.has("help"));
+    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
+    else process.stdout.write(HELP);
+    return args.command || args.flags.has("help") ? 0 : 2;
+  }
+  const dir = resolve(String(args.flags.get("dir") ?? "."));
+  try {
+    if (args.positionals.length) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
+    switch (args.command) {
+      case "lock": return cmdLock(dir, args, json);
+      case "catalog": return cmdCatalog(dir, args, json);
+      case "validate": return cmdValidate(dir, json);
+      default:
+        throw new UsageError(`unknown command "${args.command}"`);
+    }
+  } catch (e) {
+    const code = e instanceof UsageError ? "usage" : e instanceof ConfigError ? "config" : e instanceof GitError ? "git" : e instanceof CatalogError ? "catalog" : "internal";
+    const issues = e instanceof ConfigError ? e.issues : [];
+    if (json) process.stdout.write(`${JSON.stringify({ ok: false, command: args.command, error: { code, message: (e as Error).message, issues } }, null, 2)}\n`);
+    else process.stderr.write(`error (${code}): ${(e as Error).message}\n`);
+    return e instanceof UsageError ? 2 : 1;
+  }
+}
+
+function cmdLock(dir: string, args: Args, json: boolean): number {
+  const sources = loadSources(dir);
+  const fresh = buildLock(sources);
+  if (args.flags.has("check")) {
+    const existing = loadLock(dir);
+    const diff = diffLock(existing, fresh);
+    const textSame = existing ? serializeLock(existing) === serializeLock(fresh) : false;
+    const ok = diff.length === 0 && textSame;
+    emit(json, { ok, command: "lock", mode: "check", entries: fresh.locked.length, differences: diff, formatting: ok || diff.length ? undefined : "sources.lock is not in canonical form" },
+      ok ? [`sources.lock is up to date (${fresh.locked.length} entries)`] : ["sources.lock is out of date:", ...diff.map((d) => `  ${d.kind} ${d.source}@${d.ref} ${d.expected ?? ""} -> ${d.actual ?? ""}`), ...(!diff.length ? ["  not in canonical form"] : [])]);
+    return ok ? 0 : 1;
+  }
+  const before = loadLock(dir);
+  const diff = diffLock(before, fresh);
+  const moved = fresh.locked.filter((f) => before?.locked.some((e) => e.source === f.source && e.ref === f.ref && e.repo === f.repo && e.refKind === "tag" && f.refKind === "tag" && (e.commit !== f.commit || e.tagObject !== f.tagObject)));
+  if (moved.length && !args.flags.has("allow-moved-tags")) throw new ConfigError(`release tag changed: ${moved.map((e) => `${e.source}@${e.ref}`).join(", ")}; inspect the change and use --allow-moved-tags to accept it`);
+  writeLock(dir, fresh);
+  emit(json, { ok: true, command: "lock", mode: "write", entries: fresh.locked.length, changed: diff, lock: fresh },
+    [`wrote sources.lock (${fresh.locked.length} entries${diff.length ? `, ${diff.length} changed` : ", unchanged"})`, ...fresh.locked.map((e) => `  ${e.source}@${e.ref} ${e.commit.slice(0, 12)} (${e.refKind})`)]);
+  return 0;
+}
+
+function cmdCatalog(dir: string, args: Args, json: boolean): number {
+  const catalog = buildFromDir(dir, { source: args.flags.get("source") as string | undefined, ref: args.flags.get("ref") as string | undefined });
+  const extra: Record<string, unknown> = {};
+  const human = summarize(catalog);
+  let ok = catalog.ok;
+  const planned = args.flags.has("write") || args.flags.has("check") ? toExtraFile(catalog) : [];
+  const collisions = extraCollisions(planned);
+  if (collisions.length) {
+    ok = false;
+    extra.collisions = collisions;
+    human.push(...collisions);
+  }
+  if (args.flags.has("write") && ok) {
+    const kinds = seedMissingKinds(dir, catalog);
+    const ex = writeExtras(dir, catalog);
+    extra.written = { kinds, extras: ex.written };
+    if (ex.collisions.length) {
+      ok = false;
+      extra.collisions = ex.collisions;
+    }
+    human.push(`wrote ${ex.written.length} extra(s); seeded ${kinds.length} kind file(s)`);
+  }
+  if (args.flags.has("check")) {
+    const problems: string[] = [...collisions];
+    const expected = new Set(planned.map((e) => e.path));
+    for (const path of listExtraFiles(dir)) if (!expected.has(path)) problems.push(`${path} is not produced by the selected locked sources`);
+    for (const { path, data } of planned) {
+      const full = join(dir, path);
+      if (!existsSync(full)) problems.push(`${path} is missing`);
+      else if (readFileSync(full, "utf8") !== serializeExtra(data)) problems.push(`${path} differs from the locked sources`);
+    }
+    const kinds = validateKinds(dir, extraKindsIn(catalog).keys());
+    for (const i of kinds.issues) problems.push(`${i.file}: ${i.message}`);
+    extra.problems = problems;
+    if (problems.length) {
+      ok = false;
+      human.push(...problems.map((p) => `problem: ${p}`));
+    } else human.push("extras/ and kinds/ match the locked sources");
+  }
+  emit(json, { ok, command: "catalog", ...extra, catalog: json ? catalog : undefined }, human);
+  return ok ? 0 : 1;
+}
+
+function cmdValidate(dir: string, json: boolean): number {
+  const problems: { file: string; message: string }[] = [];
+  let sources;
+  try {
+    sources = loadSources(dir);
+  } catch (e) {
+    problems.push({ file: "sources.yaml", message: (e as Error).message });
+  }
+  let lock;
+  try {
+    lock = loadLock(dir);
+    if (!lock) problems.push({ file: "sources.lock", message: "not found" });
+  } catch (e) {
+    problems.push({ file: "sources.lock", message: (e as Error).message });
+  }
+  if (sources && lock) {
+    for (const s of sources.sources) {
+      for (const ref of s.refs ?? (s.ref ? [s.ref] : [])) {
+        if (!lock.locked.some((l) => l.source === s.id && l.ref === ref)) problems.push({ file: "sources.lock", message: `no entry for ${s.id}@${ref}` });
+      }
+    }
+    for (const l of lock.locked) {
+      const s = sources.sources.find((x) => x.id === l.source);
+      if (!s) problems.push({ file: "sources.lock", message: `entry for unknown source ${l.source}` });
+      else if (s.repo !== l.repo) problems.push({ file: "sources.lock", message: `repository changed for ${l.source}; run distro lock` });
+      else if (!(s.refs ?? [s.ref]).includes(l.ref)) problems.push({ file: "sources.lock", message: `entry ${l.source}@${l.ref} is not in sources.yaml` });
+    }
+  }
+  const ex = validateExtras(dir);
+  const kinds = validateKinds(dir, new Set(ex.extras.map((e) => e.kind)));
+  problems.push(...ex.issues, ...kinds.issues);
+  const ok = problems.length === 0;
+  emit(json, { ok, command: "validate", sources: sources?.sources.length ?? 0, locked: lock?.locked.length ?? 0, kinds: kinds.kinds.length, extras: ex.extras.length, problems },
+    ok ? [`ok: ${sources?.sources.length} sources, ${lock?.locked.length} locked refs, ${kinds.kinds.length} kinds, ${ex.extras.length} extras`] : problems.map((p) => `${p.file}: ${p.message}`));
+  return ok ? 0 : 1;
+}
+
+// run when executed directly (also through an npm bin symlink), not when imported
+const entry = process.argv[1] ? realpathSync(process.argv[1]) : "";
+if (entry === fileURLToPath(import.meta.url)) process.exitCode = run(process.argv.slice(2));

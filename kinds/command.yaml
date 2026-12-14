@@ -1,0 +1,14 @@
+version: 1
+kind: command
+description: An explicitly invoked slash command, a Markdown prompt file.
+origin: claude-code
+placements:
+  claude-code: native:commands/
+  codex: undecided
+  opencode: undecided
+  gemini: undecided
+  agy: undecided
+  pi: undecided
+evidence:
+  - https://code.claude.com/docs/en/plugins-reference#commands
+notes: Not a core type. Plugin skills cover most uses and can also be invoked explicitly.
