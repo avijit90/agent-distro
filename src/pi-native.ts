@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { openTree } from "./git.ts";
-import { planPortable } from "./portable-build.ts";
+import { installedUnsupported, planPortable } from "./portable-build.ts";
 import { assertSafePath, checkOwnedFile, writeOwnedFile } from "./portable-native.ts";
 import type { Package, SourceResult } from "./schemas/catalog.ts";
 
@@ -153,7 +153,7 @@ export function installPi(o: PiOptions, selected: { source: SourceResult; pkg: P
     const shared = related.find((r) => r.commit === source.commit);
     const build = shared?.build ?? join(c.base, "builds", `${id}-${source.commit}-${randomUUID()}`);
     const plan = planPortable(source, pkg, "pi", build, tree);
-    const unsupported = plan.unsupported.filter((item) => !pkg.components.rules.some((r) => item === `unsupported rule:${r.name}`));
+    const unsupported = installedUnsupported(plan, pkg, "pi");
     const entries = (plan.configuration.mcpServers ?? {}) as Record<string, unknown>;
     const mcpPath = join(c.scope, "mcp.json"), mcp = mcpChange(mcpPath, previous, entries);
     const rulesPath = join(c.project ?? c.agent, "AGENTS.md"); assertSafePath(rulesPath);

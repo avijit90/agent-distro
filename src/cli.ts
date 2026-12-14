@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { addSource, bumpSource, outdatedSource, recoverSource, withSourceLock } from "./source-management.ts";
 import { projectLock, syncProject } from "./project.ts";
 import { buildFromDir, summarize } from "./catalog.ts";
 import { ConfigError, loadLock, loadSources, serializeLock, writeLock } from "./config.ts";
@@ -19,7 +20,7 @@ interface Args {
   positionals: string[];
 }
 
-const VALUE_FLAGS = new Set(["dir", "source", "ref", "target", "scope", "project"]);
+const VALUE_FLAGS = new Set(["dir", "source", "ref", "target", "scope", "project", "repo", "kind", "upstream", "upstream-ref", "upstream-version", "fork-revision"]);
 const BOOL_FLAGS = new Set(["json", "check", "write", "help", "version", "allow-moved-tags", "dry-run"]);
 
 export function parseArgs(argv: string[]): Args {
@@ -50,6 +51,11 @@ const HELP = `distro: one marketplace and installer for coding-agent extensions
 Usage: distro <command> [flags]
 
 Commands:
+  source recover  Restore files after an interrupted source update
+  source add <id> --repo <repo> --kind <kind> --ref <ref> [--upstream <repo> --upstream-ref <ref>]
+             [--upstream-version <semver> --fork-revision <n>]
+  source bump <id> --ref <ref> [--fork-revision <n>]  Update default pin (moved tags require --allow-moved-tags)
+  source outdated <id>  Compare the locked fork commit with its upstream ref
   project-lock  Pin project installs from the catalog
   sync       Apply project installs.lock (--dry-run to preview)
   tui        Browse and manage packages interactively
@@ -100,14 +106,15 @@ export function run(argv: string[]): number {
   }
   if (!args.command || args.flags.has("help") || args.command === "help") {
     const ok = Boolean(args.command || args.flags.has("help"));
-    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate", "list", "show", "install", "uninstall", "status", "project-lock", "sync", "tui"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
+    if (json) emit(true, { ok, commands: ["source", "lock", "catalog", "validate", "list", "show", "install", "uninstall", "status", "project-lock", "sync", "tui"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
     else process.stdout.write(HELP);
     return args.command || args.flags.has("help") ? 0 : 2;
   }
   const dir = resolve(String(args.flags.get("dir") ?? "."));
   try {
-    if (args.positionals.length && !["show", "install", "uninstall", "status"].includes(args.command)) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
+    if (args.positionals.length && !["show", "install", "uninstall", "status", "source"].includes(args.command)) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
     switch (args.command) {
+      case "source": return cmdSource(dir, args, json);
       case "project-lock": { const result = projectLock(dir, resolve(String(args.flags.get("project") ?? "."))); emit(json, { ok: true, command: args.command, result }, [JSON.stringify(result)]); return 0; }
       case "sync": { const result = syncProject(resolve(String(args.flags.get("project") ?? ".")), args.flags.has("dry-run")); emit(json, { command: args.command, ...result }, [JSON.stringify(result, null, 2)]); return result.ok ? 0 : 1; }
       case "tui":
@@ -130,6 +137,26 @@ export function run(argv: string[]): number {
   }
 }
 
+
+function cmdSource(dir: string, args: Args, json: boolean): number {
+  const [action, id, ...rest] = args.positionals;
+  if (action === "recover" && !id) { recoverSource(dir); emit(json, { ok: true, command: "source", action }, ["restored source files"]); return 0; }
+  if (!id || rest.length || !["add", "bump", "outdated"].includes(action ?? "")) throw new UsageError("source requires add, bump, or outdated followed by one source id");
+  const flag = (key: string): string | undefined => args.flags.get(key) as string | undefined;
+  let result: unknown;
+  if (action === "add") {
+    if (!flag("repo") || !flag("kind") || !flag("ref")) throw new UsageError("source add requires --repo, --kind and --ref");
+    if (flag("upstream-ref") && !flag("upstream")) throw new UsageError("--upstream-ref requires --upstream");
+    if (!!flag("upstream-version") !== !!flag("fork-revision")) throw new UsageError("--upstream-version and --fork-revision must be supplied together");
+    result = addSource(dir, { id, ...(flag("upstream-version") ? { fork: { upstreamVersion: flag("upstream-version"), revision: Number(flag("fork-revision")) } } : {}), repo: flag("repo"), kind: flag("kind"), ref: flag("ref"), ...(flag("upstream") ? { upstream: { repo: flag("upstream"), ...(flag("upstream-ref") ? { ref: flag("upstream-ref") } : {}) } } : {}) });
+  } else if (action === "bump") {
+    if (!flag("ref")) throw new UsageError("source bump requires --ref");
+    result = bumpSource(dir, id, flag("ref")!, args.flags.has("allow-moved-tags"), flag("fork-revision") === undefined ? undefined : Number(flag("fork-revision")));
+  } else result = outdatedSource(dir, id);
+  emit(json, { ok: true, command: "source", action, result }, [JSON.stringify(result, null, 2)]);
+  return 0;
+}
+
 function cmdList(dir: string, args: Args, json: boolean): number {
   const catalog = buildFromDir(dir, { source: args.flags.get("source") as string | undefined, ref: args.flags.get("ref") as string | undefined });
   const packages = catalog.sources.flatMap((source) => source.packages.map((pkg) => ({ source: source.id, ref: source.ref, commit: source.commit, name: pkg.name, version: pkg.version, builtVersion: pkg.builtVersion, support: Object.fromEntries(INSTALLED_TARGETS.map((target) => [target, support(source, pkg, target)])) })));
@@ -150,6 +177,9 @@ function cmdNative(dir: string, args: Args, json: boolean): number {
 }
 
 function cmdLock(dir: string, args: Args, json: boolean): number {
+  return withSourceLock(dir, () => cmdLockUnlocked(dir, args, json));
+}
+function cmdLockUnlocked(dir: string, args: Args, json: boolean): number {
   const sources = loadSources(dir);
   const fresh = buildLock(sources);
   if (args.flags.has("check")) {
@@ -163,6 +193,8 @@ function cmdLock(dir: string, args: Args, json: boolean): number {
   }
   const before = loadLock(dir);
   const diff = diffLock(before, fresh);
+  const changedForks = fresh.locked.filter((f) => sources.sources.some((s) => s.id === f.source && s.fork) && before?.locked.some((e) => e.source === f.source && e.ref === f.ref && e.repo === f.repo && e.commit !== f.commit));
+  if (changedForks.length) throw new ConfigError(`fork commit changed: ${changedForks.map((e) => `${e.source}@${e.ref}`).join(", ")}; use source bump with a higher --fork-revision`);
   const moved = fresh.locked.filter((f) => before?.locked.some((e) => e.source === f.source && e.ref === f.ref && e.repo === f.repo && e.refKind === "tag" && f.refKind === "tag" && (e.commit !== f.commit || e.tagObject !== f.tagObject)));
   if (moved.length && !args.flags.has("allow-moved-tags")) throw new ConfigError(`release tag changed: ${moved.map((e) => `${e.source}@${e.ref}`).join(", ")}; inspect the change and use --allow-moved-tags to accept it`);
   writeLock(dir, fresh);

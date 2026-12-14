@@ -23,8 +23,13 @@ export const sourceSchema = z
     plugins: z.array(slug).min(1).optional(),
     /** set for forks: the repository this was forked from, so `outdated` can compare them (M7) */
     upstream: z.strictObject({ repo: repository, ref: refString.optional() }).optional(),
+    /** Explicit fork version is <upstreamVersion>+<id>.<revision>. */
+    fork: z.strictObject({ upstreamVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/), revision: z.number().int().positive() }).optional(),
   })
   .superRefine((s, ctx) => {
+    if (s.fork && !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(s.id)) ctx.addIssue({ code: "custom", path: ["id"], message: "fork source id must contain only nonempty semver build identifiers (letters, digits and hyphens)" });
+    if (s.fork && s.refs && s.refs.length > 1) ctx.addIssue({ code: "custom", path: ["refs"], message: "fork version requires exactly one pinned ref" });
+    if (s.fork && !s.upstream) ctx.addIssue({ code: "custom", path: ["fork"], message: "fork version requires upstream metadata" });
     if (!s.ref === !s.refs) ctx.addIssue({ code: "custom", message: "set exactly one of `ref` or `refs`" });
     if (s.refs && new Set(s.refs).size !== s.refs.length) ctx.addIssue({ code: "custom", path: ["refs"], message: "duplicate refs" });
     if (s.path !== undefined && (s.path.startsWith("/") || s.path.split("/").includes(".."))) {

@@ -29,6 +29,7 @@ export function parseWith<T>(schema: ZodType<T>, text: string, label: string): T
 }
 
 export function loadSources(dir: string): SourcesFile {
+  if (existsSync(join(dir, ".distro-source-recovery.json"))) throw new ConfigError("unfinished source update; run `distro source recover` before continuing");
   const file = join(dir, "sources.yaml");
   if (!existsSync(file)) throw new ConfigError(`${file} not found`);
   return parseWith(sourcesFileSchema, readFileSync(file, "utf8"), "sources.yaml");

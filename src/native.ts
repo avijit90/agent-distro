@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { buildFromDir } from "./catalog.ts";
 import { openTree } from "./git.ts";
+import { installedUnsupported, planPortable } from "./portable-build.ts";
 import { materialize } from "./materialize.ts";
 import { parse as parseToml } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
@@ -234,11 +235,17 @@ export function capabilities(pkg: Package, target: Target): string[] {
   return dropped;
 }
 export function support(source: SourceResult, pkg: Package, target: Target): { supported: boolean; dropped: string[]; reason?: string } {
-  const dropped = capabilities(pkg, target);
   if (target === "opencode" || target === "pi") {
-    const reason = pkg.requiresPlugins.length ? "plugin dependencies are not resolved" : new Set(pkg.components.skills.map((s) => s.name)).size !== pkg.components.skills.length ? "skill name collision" : undefined;
-    return { supported: !reason, dropped, ...(reason ? { reason } : {}) };
+    try {
+      // Use the same planner as installation so preflight reports precisely what
+      // that planner can translate, including conditional command mappings.
+      const plan = planPortable(source, pkg, target, "/distro-preflight");
+      return { supported: true, dropped: installedUnsupported(plan, pkg, target) };
+    } catch (error) {
+      return { supported: false, dropped: capabilities(pkg, target), reason: (error as Error).message };
+    }
   }
+  const dropped = capabilities(pkg, target);
   let reason: string | undefined;
   if (pkg.components.hooks.length) reason = "plugin hooks are not supported";
   else if (pkg.requiresPlugins.length) reason = "plugin dependencies are not resolved";
@@ -259,8 +266,8 @@ function build(o: Options, source: SourceResult, pkg: Package, marketplace: stri
     const claudeManifest = join(path, "plugin", ".claude-plugin", "plugin.json");
     const manifest = existsSync(codexManifest) && o.target === "codex" ? codexManifest : claudeManifest;
     const data = read(manifest) ? JSON.parse(read(manifest)) as Record<string, unknown> : { name: pkg.name };
-    const version = typeof data.version === "string" ? data.version : pkg.version ?? pkg.builtVersion;
-    if (!data.version) { data.version = version; atomic(manifest, `${JSON.stringify(data, null, 2)}\n`); }
+    const version = source.fork ? pkg.builtVersion : typeof data.version === "string" ? data.version : pkg.version ?? pkg.builtVersion;
+    if (source.fork || !data.version) { data.version = version; atomic(manifest, `${JSON.stringify(data, null, 2)}\n`); }
     const marketplaceData = { name: marketplace, owner: { name: "agent-distro" }, plugins: [{ name: pkg.name, source: "./plugin" }] };
     for (const folder of [".claude-plugin", ".agents/plugins"]) atomic(join(path, folder, "marketplace.json"), `${JSON.stringify(marketplaceData, null, 2)}\n`);
     return { path, version };
