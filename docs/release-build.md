@@ -1,0 +1,24 @@
+# Release build preview
+
+`npm run release:build -- <catalog-dir> <new-output-dir>` creates a local,
+new output directory from the commits in `sources.lock`. The build never
+creates or updates a Git ref and never pushes. The catalog must normalize
+without errors. Rebuilding into an existing directory is refused.
+
+Each source/package/commit has a separate directory and an immutable proposed
+package tag containing its built version and full source commit. Claude Code
+and Codex layouts contain their respective marketplace and plugin. OpenCode
+and Pi contain the portable builder's files. `release.json` records unavailable
+native adapters, unsupported portable components and configuration still
+needed by the host. Configuration paths use the explicit
+`/__agent_distro_release_root__` token: a consumer must replace it with the
+absolute installed package path before applying configuration. OpenCode agent
+links are relative to their generated files.
+
+This is a build preview, not a publisher. There is no release branch workflow,
+ref update, tag conflict handling, or direct native installation guarantee yet.
+In particular, configuration contributions require an installer, and current
+hook/command behavior inherits the portable builders' current limitations.
+Gemini and agy are outside this preview. Do not advertise its output as a
+published marketplace until those integration and native installation checks
+are complete.
