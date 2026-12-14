@@ -11,7 +11,7 @@ import { materialize } from "./materialize.ts";
 import { parse as parseToml } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
 import type { Package, SourceResult } from "./schemas/catalog.ts";
-import { installOpenCode, statusOpenCode, uninstallOpenCode } from "./opencode-native.ts";
+import { installOpenCode, requireOpenCodePermissionVersion, statusOpenCode, uninstallOpenCode } from "./opencode-native.ts";
 import { installPi, statusPi, uninstallPi } from "./pi-native.ts";
 
 export const INSTALLED_TARGETS = ["claude-code", "codex", "opencode", "pi"] as const;
@@ -241,6 +241,7 @@ export function support(source: SourceResult, pkg: Package, target: Target): { s
       // Use the same planner as installation so preflight reports precisely what
       // that planner can translate, including conditional command mappings.
       const plan = planPortable(source, pkg, target, "/distro-preflight");
+      if (target === "opencode") requireOpenCodePermissionVersion(plan.files.map((f) => f.path));
       return { supported: true, dropped: installedUnsupported(plan, pkg, target) };
     } catch (error) {
       return { supported: false, dropped: capabilities(pkg, target), reason: (error as Error).message };

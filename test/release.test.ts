@@ -165,3 +165,20 @@ test("release preview refuses an unsupported native hook without affecting other
     for (const target of ["claude-code", "codex"]) { assert.equal(targets[target]!.available, false); assert.match(targets[target]!.reason!, /unsupported hook/); }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test("OpenCode hook releases disclose their qualified runtime and API", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "distro-oc-release-"));
+  try {
+    const { tree, catalog } = fixture();
+    tree.addFile("hooks/guard/hook.yaml", "name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: check.cjs\nopencode: permission-v2\n");
+    tree.addFile("hooks/guard/check.cjs", "console.log(JSON.stringify({decision:'pass'}));");
+    catalog.sources[0]!.packages[0]!.components.hooks.push({ type: "hook", name: "guard", path: "hooks/guard", realPath: "hooks/guard", entry: "hooks/guard/hook.yaml", linked: false, fileCount: 2, digest: "a".repeat(64), events: ["before-tool-call"] });
+    const out = join(tmp, "out"); const result = buildRelease(catalog, out, () => tree);
+    const requirements = { opencode: { version: "2.4.1", api: "permission-v2" } };
+    const metadata = JSON.parse(readFileSync(join(out, `packages/demo/demo/${commit}/opencode/.agent-distro-release.json`), "utf8"));
+    assert.deepEqual(metadata.runtimeRequirements, requirements);
+    const index = JSON.parse(readFileSync(join(out, "release.json"), "utf8"));
+    assert.deepEqual(index.packages[0].targets.opencode.runtimeRequirements, requirements);
+    assert.deepEqual((result[0]!.targets as any).opencode.runtimeRequirements, requirements);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});

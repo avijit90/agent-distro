@@ -1,12 +1,31 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser";
 import { planPortable } from "./portable-build.ts";
 import { assertSafePath, checkOwnedFile, fileDigest, writeOwnedFile } from "./portable-native.ts";
 import type { Package, SourceResult } from "./schemas/catalog.ts";
+
+export const OPENCODE_PERMISSION_VERSION = "2.4.1";
+export function hasOpenCodePermissionHooks(paths: Iterable<string>): boolean {
+  return [...paths].some((path) => /^plugins\/distro-.+\.js$/.test(path));
+}
+/** Only 2.4.1 has been qualified for the permission-v2 hook. */
+export function requireOpenCodePermissionVersion(paths: Iterable<string>): void {
+  if (!hasOpenCodePermissionHooks(paths)) return;
+  const isolated = mkdtempSync(join(tmpdir(), "distro-opencode-version-"));
+  try {
+    const env = { PATH: process.env.PATH, HOME: isolated, XDG_CONFIG_HOME: join(isolated, "config"), XDG_CACHE_HOME: join(isolated, "cache"), XDG_DATA_HOME: join(isolated, "data"), XDG_STATE_HOME: join(isolated, "state"), OPENCODE_TEST_HOME: isolated, OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1" };
+    let version: string;
+    try { version = execFileSync("opencode", ["--version"], { cwd: isolated, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000, maxBuffer: 4096 }).trim(); }
+    catch { throw new Error("OpenCode permission hooks require an available OpenCode 2.4.1 executable; version probe failed"); }
+    const match = /^(?:opencode\s+v?)?(\d+\.\d+\.\d+)$/.exec(version);
+    if (!match || match[1] !== OPENCODE_PERMISSION_VERSION) throw new Error(`OpenCode permission hooks require OpenCode ${OPENCODE_PERMISSION_VERSION}; unsupported or unverified version: ${version || "(empty)"}`);
+  } finally { rmSync(isolated, { recursive: true, force: true }); }
+}
 
 export interface OpenCodeOptions { dir: string; name: string; source?: string; ref?: string; scope: "user" | "project"; project: string }
 interface Contribution { instructions: string[]; servers: Record<string, unknown> }
@@ -92,7 +111,8 @@ function ownedPath(base: string, path: string): string {
 function snapshots(base: string, files: Record<string, string>): Record<string, { content: string; mode: number }> {
   return Object.fromEntries(Object.keys(files).map((path) => { const full = ownedPath(base, path); return [path, { content: readFileSync(full).toString("base64"), mode: lstatSync(full).mode & 0o777 }]; }));
 }
-function verify(base: string, r: OpenCodeReceipt, config: string): void {
+function verify(base: string, r: OpenCodeReceipt, config: string, checkVersion = true): void {
+  if (checkVersion) requireOpenCodePermissionVersion(Object.keys(r.files));
   for (const [path, digest] of Object.entries(r.files)) checkOwnedFile(ownedPath(base, path), digest);
   editConfig(config, r.configuration, empty());
 }
@@ -102,6 +122,7 @@ export function statusOpenCode(o: OpenCodeOptions): { receipts: (OpenCodeReceipt
 }
 export function installOpenCode(o: OpenCodeOptions, selected: { source: SourceResult; pkg: Package }): { receipt: OpenCodeReceipt; unsupported: string[] } {
   const base = root(o); const { source, pkg } = selected; const plan = planPortable(source, pkg, "opencode", base);
+  requireOpenCodePermissionVersion(plan.files.map((f) => f.path));
   return locked(base, (state, journal) => {
     const found = matching(state, { ...o, source: source.id }); if (found.length > 1) throw new Error("ambiguous ownership receipt"); const previous = found[0];
     const configFile = configPath(base), configBefore = existsSync(configFile) ? readFileSync(configFile, "utf8") : null, config = configBefore ?? "{}";
@@ -128,7 +149,7 @@ export function uninstallOpenCode(o: OpenCodeOptions): { removed: OpenCodeReceip
   const base = root(o); return locked(base, (state, journal) => {
     const found = matching(state, o); if (found.length !== 1) throw new Error(found.length ? "ambiguous receipt; specify --source" : "no matching ownership receipt");
     const receipt = found[0]!; const configFile = configPath(base), configBefore = existsSync(configFile) ? readFileSync(configFile, "utf8") : null, config = configBefore ?? "{}";
-    verify(base, receipt, config); const nextConfig = editConfig(config, receipt.configuration, empty());
+    verify(base, receipt, config, false); const nextConfig = editConfig(config, receipt.configuration, empty());
     atomic(journal, JSON.stringify({ operation: "uninstall", receipt, configFile, config, state, files: snapshots(base, receipt.files) }, null, 2));
     for (const path of Object.keys(receipt.files)) rmSync(ownedPath(base, path));
     if (nextConfig !== config) atomic(configFile, nextConfig, configBefore);

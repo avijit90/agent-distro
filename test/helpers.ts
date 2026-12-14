@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,4 +91,13 @@ export function isolateCache(): string {
   const d = tmp("distro-cache-");
   process.env.DISTRO_CACHE_DIR = d;
   return d;
+}
+
+/** Use an isolated fake executable for OpenCode version-gate fixtures. */
+export function withFakeOpenCode<T>(version: string, fn: () => T): T {
+  const bin = tmp("distro-fake-opencode-");
+  const path = process.env.PATH;
+  writeFileSync(join(bin, "opencode"), `#!/bin/sh\nprintf '%s\\n' '${version.replaceAll("'", "")}'\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path ?? ""}`;
+  try { return fn(); } finally { if (path === undefined) delete process.env.PATH; else process.env.PATH = path; rmSync(bin, { recursive: true, force: true }); }
 }

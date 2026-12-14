@@ -3,6 +3,7 @@ import { dirname, join, posix } from "node:path";
 import { buildFromDir } from "./catalog.ts";
 import { openTree } from "./git.ts";
 import { materialize } from "./materialize.ts";
+import { hasOpenCodePermissionHooks, OPENCODE_PERMISSION_VERSION } from "./opencode-native.ts";
 import { capabilities } from "./native.ts";
 import { nativeHookPlan, writeNativeHooks } from "./native-hooks.ts";
 import { planPortable } from "./portable-build.ts";
@@ -86,7 +87,7 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
           const content = isAgent ? Buffer.from(file.content.toString("utf8").replaceAll(`${ROOT}/`, `${relativeRoot}/`)) : file.content;
           write(join(targetRoot, file.path), content, file.mode);
         }
-        const metadata = { unsupported: plan.unsupported, configuration: plan.configuration, configurationRootToken: ROOT };
+        const metadata = { unsupported: plan.unsupported, configuration: plan.configuration, configurationRootToken: ROOT, ...(target === "opencode" && hasOpenCodePermissionHooks(plan.files.map((file) => file.path)) ? { runtimeRequirements: { opencode: { version: OPENCODE_PERMISSION_VERSION, api: "permission-v2" } } } : {}) };
         write(join(targetRoot, ".agent-distro-release.json"), json(metadata));
         targets[target] = { available: true, path: target, ...metadata };
       }
