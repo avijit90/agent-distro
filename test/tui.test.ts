@@ -23,7 +23,7 @@ test("navigates versions and installed grid; passes selected fields to native op
 });
 test("shows errors and refuses unsupported targets without a native call", () => {
   let calls = 0;
-  const ops = { ...nativeOperations, support: () => ({ supported: true, dropped: [] }), uninstall: () => { calls++; throw new Error("native failed"); } };
+  const ops = { ...nativeOperations, status: () => ({ receipts: [{ name: "example", version: "v1", commit: "0".repeat(40) }], native: [] }) as unknown as ReturnType<typeof nativeOperations.status>, support: () => ({ supported: true, dropped: [] }), uninstall: () => { calls++; throw new Error("native failed"); } };
   const c = new TuiController("/catalog", catalog, ops);
   c.key("", enter); c.key("", enter);
   for (let i = 0; i < 5; i++) c.key("", down);
@@ -37,4 +37,43 @@ test("refuses an unsupported package capability before invoking installation", (
   const c = new TuiController("/catalog", catalog, ops);
   c.key("", enter); c.key("", enter); c.field = 4; c.key("", enter);
   assert.equal(calls, 0); assert.match(c.message, /unavailable adapter/);
+});
+
+
+test("uninstall refuses a different selected commit on every supported client", () => {
+  for (let target = 0; target < 4; target++) {
+    let removed = 0;
+    const ops = { ...nativeOperations,
+      status: () => ({ receipts: [{ name: "example", version: "v2", commit: "1".repeat(40) }], native: [] }) as unknown as ReturnType<typeof nativeOperations.status>,
+      uninstall: () => { removed++; return { removed: { name: "example", version: "v2" } } as unknown as ReturnType<typeof nativeOperations.uninstall>; },
+    };
+    const c = new TuiController("/catalog", catalog, ops, "/project");
+    c.key("", enter); c.key("", enter); c.target = target; c.field = 5;
+    c.key("", enter); assert.equal(removed, 0); assert.match(c.message, /Installed version v2 differs from selected ref v1/);
+    c.version = 1; c.key("", enter); assert.equal(removed, 1); assert.match(c.message, /uninstall succeeded: example@v2/);
+  }
+});
+
+test("uninstall refuses missing or ambiguous receipts", () => {
+  for (const receipts of [[], [{ commit: "0".repeat(40) }, { commit: "0".repeat(40) }]]) {
+    let removed = 0;
+    const ops = { ...nativeOperations,
+      status: () => ({ receipts, native: [] }) as unknown as ReturnType<typeof nativeOperations.status>,
+      uninstall: () => { removed++; throw new Error("must not remove"); },
+    };
+    const c = new TuiController("/catalog", catalog, ops); c.act("uninstall");
+    assert.equal(removed, 0); assert.match(c.message, /No installation|Multiple installations/);
+  }
+});
+
+test("changing form parameters clears stale results and preserves them for field navigation", () => {
+  for (const field of [0, 1, 2, 3]) {
+    const c = new TuiController("/catalog", catalog, nativeOperations, "/project");
+    c.key("", enter); c.key("", enter); c.message = "install succeeded for a previous selection";
+    c.key("", down); assert.match(c.message, /succeeded/);
+    c.field = field;
+    if (field === 3) { c.key("", enter); c.key("x", {}); }
+    else c.key("", right);
+    assert.equal(c.message, ""); assert.equal(c.lines().some(line => line.includes("succeeded")), false);
+  }
 });

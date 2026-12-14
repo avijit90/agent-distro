@@ -58,10 +58,15 @@ export class TuiController {
       if (action === "install") {
         const capability = this.ops.support(this.entry!.source, this.entry!.pkg, options.target);
         if (!capability.supported) throw new Error(capability.reason ?? "unsupported package/target combination");
+      } else {
+        const receipts = this.ops.status(options).receipts;
+        if (receipts.length !== 1) throw new Error(receipts.length ? "Multiple installations match; inspect status before removing one" : "No installation exists at the selected target and scope");
+        const installed = receipts[0]!;
+        if (installed.commit !== this.entry!.source.commit) throw new Error(`Installed version ${installed.version} differs from selected ref ${options.ref}; select its installed ref before uninstalling`);
       }
       const result = this.ops[action](options);
       const receipt = "receipt" in result ? result.receipt : result.removed;
-      this.message = `${action} succeeded: ${receipt.name}@${receipt.version} for ${options.target} (${options.scope})`;
+      this.message = `${action} succeeded: ${receipt.name}@${receipt.version} for ${options.target} (${options.scope}${options.scope === "project" ? `: ${options.project}` : ""})`;
       if ("dropped" in result && result.dropped.length) this.message += `\nUnavailable components: ${result.dropped.join(", ")}`;
     }
     catch (e) { this.message = `Error: ${(e as Error).message}`; }
@@ -74,7 +79,12 @@ export class TuiController {
   }
   key(input: string, key: { upArrow?: boolean; downArrow?: boolean; leftArrow?: boolean; rightArrow?: boolean; return?: boolean; escape?: boolean; backspace?: boolean; delete?: boolean }): void {
     if (key.escape || (!this.editing && input === "b")) { this.back(); return; }
-    if (this.editing) { if (key.return) this.editing = false; else if (key.backspace || key.delete) this.project = this.project.slice(0, -1); else if (input && !/[\x00-\x1f]/.test(input)) this.project += input; return; }
+    if (this.editing) {
+      if (key.return) this.editing = false;
+      else if (key.backspace || key.delete) { this.project = this.project.slice(0, -1); this.message = ""; }
+      else if (input && !/[\x00-\x1f]/.test(input)) { this.project += input; this.message = ""; }
+      return;
+    }
     if (this.screen === "catalog" || this.screen === "versions") {
       const length = this.screen === "catalog" ? this.groups.length : this.versions.length;
       if (key.upArrow) this.cursor = Math.max(0, this.cursor - 1);
@@ -87,10 +97,10 @@ export class TuiController {
     if (key.upArrow) this.field = Math.max(0, this.field - 1);
     if (key.downArrow) this.field = Math.min(5, this.field + 1);
     const delta = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
-    if (delta && this.field === 0 && this.versions.length) this.version = (this.version + delta + this.versions.length) % this.versions.length;
-    if (delta && this.field === 1) this.target = (this.target + delta + targets.length) % targets.length;
-    if (delta && this.field === 2) this.scope = this.scope === "user" ? "project" : "user";
-    if (key.return) { if (this.field === 3) this.editing = true; if (this.field === 4) this.act("install"); if (this.field === 5) this.act("uninstall"); }
+    if (delta && this.field === 0 && this.versions.length) { this.version = (this.version + delta + this.versions.length) % this.versions.length; this.message = ""; }
+    if (delta && this.field === 1) { this.target = (this.target + delta + targets.length) % targets.length; this.message = ""; }
+    if (delta && this.field === 2) { this.scope = this.scope === "user" ? "project" : "user"; this.message = ""; }
+    if (key.return) { if (this.field === 3) { this.editing = true; this.message = ""; } if (this.field === 4) this.act("install"); if (this.field === 5) this.act("uninstall"); }
   }
   lines(): string[] {
     const marker = (n: number) => n === this.cursor ? "> " : "  ";

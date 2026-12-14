@@ -52,6 +52,8 @@ node dist/cli.js uninstall mattpocock-skills --target codex --scope user
 
 CLI commands take `--json` for agents. Catalog commands use `--dir <path>` to select a folder holding `sources.yaml`; project sync uses the selected project’s lock independently of that catalog. `npm run distro -- <command>` runs the TypeScript source directly.
 
+Run `node dist/cli.js tui` to browse packages, refs and installed scopes interactively. Uninstall checks that the selected ref matches the installed content; choose its installed ref before removal. Changing the ref, target, scope or project clears the previous operation result.
+
 For a shared project setup, declare packages in `installs.yaml`, then:
 
 ```sh
