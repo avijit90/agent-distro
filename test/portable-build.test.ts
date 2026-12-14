@@ -112,7 +112,7 @@ test("Pi portable deny/pass wrapper enforces decisions and fails closed", async 
   pkg.components.hooks.push({ type: "hook", ...base("guard", "components/hooks/guard", "components/hooks/guard/hook.yaml"), events: ["before-tool-call"] });
   const dir = mkdtempSync(join(tmpdir(), "distro-hook-test-"));
   try {
-    const plan = planPortable(source, pkg, "pi", dir, tree);
+    const plan = planPortable(source, pkg, "pi", "/nonexistent/release-builder-path", tree);
     assert.ok(!plan.unsupported.includes("unsupported hook:guard"));
     for (const f of plan.files) { const path = join(dir, f.path); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, f.content); chmodSync(path, f.mode); }
     const manifest = JSON.parse(plan.files.find((f) => f.path === "package.json")!.content.toString());

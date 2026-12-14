@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildRelease } from "../src/release.ts";
@@ -107,5 +107,25 @@ test("unresolved plugin dependencies mark all targets unavailable without aborti
     const regular = entries.find((e) => e.name === "demo")!;
     assert.equal((regular.targets as Record<string, { available: boolean }>).pi!.available, true);
     assert.equal(JSON.parse(readFileSync(join(dest, "release.json"), "utf8")).packages.length, 2);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+
+test("relocated release Pi hook executes its packaged script", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const tmp = mkdtempSync(join(tmpdir(), "distro-release-hook-"));
+  try {
+    const { tree, catalog } = fixture();
+    tree.addFile("hooks/guard/hook.yaml", 'name: guard\ncontract: distro-deny-pass-v1\nevent: before-tool-call\nruntime: node\nentrypoint: "check #.cjs"\n');
+    tree.addFile("hooks/guard/check #.cjs", "console.log(JSON.stringify({decision:'deny',reason:'release hook'}));");
+    catalog.sources[0]!.packages[0]!.components.hooks.push({ type: "hook", name: "guard", path: "hooks/guard", realPath: "hooks/guard", entry: "hooks/guard/hook.yaml", linked: false, fileCount: 2, digest: "a".repeat(64), events: ["before-tool-call"] });
+    const out = join(tmp, "out"), relocated = join(tmp, "relocated");
+    buildRelease(catalog, out, () => tree);
+    cpSync(join(out, `packages/demo/demo/${commit}/pi`), relocated, { recursive: true });
+    rmSync(out, { recursive: true });
+    const extension = await import(pathToFileURL(join(relocated, "extensions/guard.ts")).href);
+    let handler: ((event: unknown) => Promise<unknown>) | undefined;
+    extension.default({ on: (_event: string, fn: typeof handler) => { handler = fn; } });
+    assert.deepEqual(await handler!({ toolName: "bash", input: { command: "example" } }), { block: true, reason: "release hook" });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
