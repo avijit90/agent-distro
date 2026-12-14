@@ -29,7 +29,7 @@ test("release trees are deterministic and use immutable package identities", () 
     buildRelease(catalog, two, () => tree);
     assert.deepEqual(contents(one), contents(two));
     assert.equal(entries.length, 1);
-    assert.match(String(entries[0]!.tag), /^package\/demo\/demo\/1\.0\.0\+g1111111\/1{40}$/);
+    assert.equal(entries[0]!.tag, `package/64656d6f/64656d6f/312e302e302b6731313131313131/${commit}`);
     assert.equal(JSON.parse(readFileSync(join(one, `packages/demo/demo/${commit}/pi/package.json`), "utf8")).version, "1.0.0+g1111111");
     assert.throws(() => buildRelease(catalog, one, () => tree), /already exists/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
@@ -44,5 +44,23 @@ test("bad identities and bad catalogs fail before producing artifacts", () => {
     assert.deepEqual(readdirSync(tmp), []);
     catalog.ok = false;
     assert.throws(() => buildRelease(catalog, join(tmp, "out"), () => tree), /errors/);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+
+test("valid dotted source IDs and aliases produce the same output independent of ref order", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "distro-release-"));
+  try {
+    const { tree, catalog } = fixture();
+    const source = catalog.sources[0]!;
+    source.id = "demo.source";
+    source.ref = "z";
+    catalog.sources.push({ ...source, ref: "a" });
+    const a = join(tmp, "a"), b = join(tmp, "b");
+    const entries = buildRelease(catalog, a, () => tree);
+    catalog.sources.reverse();
+    buildRelease(catalog, b, () => tree);
+    assert.deepEqual(contents(a), contents(b));
+    assert.deepEqual(entries[0]!.refs, ["a", "z"]);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });

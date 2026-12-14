@@ -10,7 +10,7 @@ import type { SourceTree } from "./tree.ts";
 const ROOT = "/__agent_distro_release_root__";
 const json = (data: unknown) => `${JSON.stringify(data, null, 2)}\n`;
 function name(s: string): string {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(s)) throw new Error(`unsafe release name: ${s}`);
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(s)) throw new Error(`unsafe release name: ${s}`);
   return s;
 }
 function write(path: string, data: string | Buffer, mode = 0o644) {
@@ -23,7 +23,7 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
   if (!catalog.ok) throw new Error("catalog contains errors");
   if (existsSync(dest)) throw new Error(`release destination already exists: ${dest}`);
   const entries: Record<string, unknown>[] = [];
-  const identities = new Set<string>();
+  const identities = new Map<string, { entry: Record<string, unknown>; signature: string }>();
   mkdirSync(dest);
   try {
     const sorted = catalog.sources.flatMap((source) => source.packages.map((pkg) => ({ source, pkg })))
@@ -32,8 +32,15 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
       if (!/^[0-9a-f]{40}$/.test(source.commit)) throw new Error("invalid locked commit");
       if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(pkg.builtVersion)) throw new Error(`unsafe built version: ${pkg.builtVersion}`);
       const identity = `${name(source.id)}/${name(pkg.name)}/${source.commit}`;
-      if (identities.has(identity)) continue;
-      identities.add(identity);
+      const signature = JSON.stringify({ repo: source.repo, pkg });
+      const existing = identities.get(identity);
+      if (existing) {
+        if (existing.signature !== signature) throw new Error(`conflicting package metadata for ${identity}`);
+        const refs = existing.entry.refs as string[];
+        if (!refs.includes(source.ref)) refs.push(source.ref);
+        refs.sort();
+        continue;
+      }
       const tree = trees(source.repo, source.commit);
       const base = join(dest, "packages", identity);
       mkdirSync(base, { recursive: true });
@@ -69,7 +76,11 @@ export function buildRelease(catalog: Catalog, dest: string, trees: (repo: strin
         }
         targets[target] = { available: true, path: target, unsupported: plan.unsupported, configuration: plan.configuration, configurationRootToken: ROOT };
       }
-      entries.push({ source: source.id, name: pkg.name, ref: source.ref, commit: source.commit, version: pkg.builtVersion, path: `packages/${identity}`, tag: `package/${source.id}/${pkg.name}/${pkg.builtVersion}/${source.commit}`, targets });
+      // Hex encoding makes every legal catalog slug and version a safe Git ref component.
+      const encode = (value: string) => Buffer.from(value, "utf8").toString("hex");
+      const entry = { source: source.id, name: pkg.name, refs: [source.ref], commit: source.commit, version: pkg.builtVersion, path: `packages/${identity}`, tag: `package/${encode(source.id)}/${encode(pkg.name)}/${encode(pkg.builtVersion)}/${source.commit}`, targets };
+      entries.push(entry);
+      identities.set(identity, { entry, signature });
     }
     write(join(dest, "release.json"), json({ schema: 1, packages: entries }));
     return entries;

@@ -22,3 +22,13 @@ hook/command behavior inherits the portable builders' current limitations.
 Gemini and agy are outside this preview. Do not advertise its output as a
 published marketplace until those integration and native installation checks
 are complete.
+
+`npm run release:plan -- <output-dir>` builds deterministic, parentless Git
+commit objects for each package and compares their intended refs with `origin`.
+It lists new and unchanged tags and refuses an existing tag with different
+content. Package tag components are UTF-8 hex encoded to accommodate valid
+catalog names that are not valid Git ref components. The planner writes Git
+objects but never refs. The `release preview` CI workflow runs these two steps
+on pull requests and pushes to main with read-only repository permissions. It
+is deliberately not a publishing workflow; branch updates and atomic push
+still require implementation and review.

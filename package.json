@@ -16,7 +16,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-reporter=spec \"test/**/*.test.ts\"",
     "distro": "node src/cli.ts",
-    "release:build": "node scripts/build-release.ts"
+    "release:build": "node scripts/build-release.ts",
+    "release:plan": "node scripts/plan-release.ts"
   },
   "dependencies": {
     "ink": "^8.0.0",
