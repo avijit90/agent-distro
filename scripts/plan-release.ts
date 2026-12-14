@@ -4,11 +4,11 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { planTags } from "../src/release-plan.ts";
 
-// This planner writes Git objects only. It never creates refs, pushes, or dispatches workflows.
+// Preview writes Git objects only; publication is disabled until atomic ref verification is resolved.
 const [releasePath, ...extra] = process.argv.slice(2);
 const execute = extra.length === 1 && extra[0] === "--execute";
 if (!releasePath || (extra.length && !execute)) throw new Error("Usage: npm run release:plan -- <release-output-dir> [--execute]");
-if (execute && process.env.DISTRO_RELEASE_PUBLISH !== "1") throw new Error("publication requires DISTRO_RELEASE_PUBLISH=1");
+if (execute) throw new Error("publication disabled: atomic verification of unchanged remote refs is not implemented");
 const root = resolve(releasePath);
 const data = JSON.parse(readFileSync(join(root, "release.json"), "utf8")) as { packages: { path: string; tag: string; targets: Record<string, { available: boolean; path?: string }> }[] };
 if (!Array.isArray(data.packages)) throw new Error("invalid release manifest");
@@ -59,11 +59,5 @@ function treeAt(dir: string): string {
   const previousTree = remoteBranch ? git(["rev-parse", `${remoteBranch}^{tree}`]) : "";
   const branchCommit = tree === previousTree ? remoteBranch : git(["commit-tree", tree, ...(remoteBranch ? ["-p", remoteBranch] : [])], "agent-distro generated release tree\n");
   const branchChanged = branchCommit !== remoteBranch;
-  // A single atomic push prevents a partial branch/tag publication. The lease
-  // refuses a concurrent branch update; immutable tag creation is non-forced.
-  if (execute && (branchChanged || tags.create.length)) {
-    const refspecs = [...(branchChanged ? [`${branchCommit}:${branchRef}`] : []), ...tags.create.map(({ ref, commit }) => `${commit}:${ref}`)];
-    git(["push", "--atomic", ...(branchChanged ? [`--force-with-lease=${branchRef}:${remoteBranch}`] : []), "origin", ...refspecs]);
-  }
-  process.stdout.write(`${JSON.stringify({ ok: true, mode: execute ? "published" : "preview", branch: { ref: branchRef, previous: remoteBranch || null, commit: branchCommit, changed: branchChanged }, ...tags }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ ok: true, mode: "preview", branch: { ref: branchRef, previous: remoteBranch || null, commit: branchCommit, changed: branchChanged }, ...tags }, null, 2)}\n`);
 }

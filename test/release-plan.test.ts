@@ -18,7 +18,7 @@ test("planner ignores repository clean filters and line-ending settings", async 
   const { fileURLToPath } = await import("node:url");
   const root = mkdtempSync(join(tmpdir(), "release-plan-"));
   const repo = join(root, "repo"), remote = join(root, "remote.git"), output = join(root, "output"), marker = join(root, "filter-ran");
-  const run = (cwd: string, cmd: string, args: string[]) => execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const run = (cwd: string, cmd: string, args: string[], env = process.env) => execFileSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   try {
     mkdirSync(repo); mkdirSync(remote);
     run(repo, "git", ["init", "-q"]); run(remote, "git", ["init", "--bare", "-q"]);
@@ -46,6 +46,9 @@ test("planner ignores repository clean filters and line-ending settings", async 
     const changed = JSON.parse(run(repo, process.execPath, [script, output]));
     assert.equal(changed.create.length, 1);
     assert.notEqual(changed.create[0].ref, item.ref);
+    const publishEnv = { ...process.env, DISTRO_RELEASE_PUBLISH: "1" };
+    assert.throws(() => run(repo, process.execPath, [script, output, "--execute"], publishEnv));
+    assert.throws(() => run(remote, "git", ["show-ref", "--heads"]));
     assert.equal(JSON.parse(readFileSync(join(output, "release.json"), "utf8")).packages.length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

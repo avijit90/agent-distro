@@ -30,10 +30,7 @@ catalog names that are not valid Git ref components. Each target tag includes th
 move an existing tag. Each points at its target layout as the Git root, including the Pi
 package manifest and native marketplace manifests. Portable roots also include
 `.agent-distro-release.json` with unsupported components and configuration templates. The planner writes Git objects but never refs by default. The `release preview` CI workflow runs these two steps
-on pull requests and pushes to main with read-only repository permissions. It is deliberately not a publishing workflow. After explicit authorization,
-`DISTRO_RELEASE_PUBLISH=1 npm run release:plan -- <output-dir> --execute`
-can perform one atomic push of the generated `releases` branch and new target
-tags. The branch update is based on the observed remote tip and uses a lease;
-existing conflicting tags cause refusal. This publishing path has not been
-executed or tested against a remote service and must be independently reviewed
-before use. The CI workflow never invokes it.
+on pull requests and pushes to main with read-only repository permissions. It is deliberately not a publishing workflow. Publication is disabled until
+unchanged remote refs can be verified atomically alongside branch and tag
+updates. Git can omit unchanged refspecs from a push, so an ordinary atomic
+push plus leases does not establish that guarantee under concurrent changes.
