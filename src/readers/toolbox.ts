@@ -96,6 +96,7 @@ function readOne(tree: SourceTree, root: string, dirName: string, adapterEntry: 
   const extras: ExtraInstance[] = [];
   const declared: string[] = [];
   const memberOf = new Map<string, string>(); // repo-relative component dir -> label
+  const seenComponents = new Set<string>();
   const files = new Map<string, string>(); // real file -> owner label
 
   const listed = strList(doc.components);
@@ -123,6 +124,11 @@ function readOne(tree: SourceTree, root: string, dirName: string, adapterEntry: 
       diags.error("component-missing", `component "${raw}" is not a directory in the source`, rel);
       continue;
     }
+    if (seenComponents.has(r.path)) {
+      diags.error("duplicate-component", `component "${raw}" resolves to a component already listed in plugin.yaml`, rel);
+      continue;
+    }
+    seenComponents.add(r.path);
     const kind = layout ? undefined : typeDir.replace(/s$/, "");
     if (!layout) diags.warn("unknown-component-type", `components/${typeDir} is not a known component folder; "${compName}" is kept as an extra of kind "${kind}"`, rel);
     const entryName = layout?.entry ?? "";
@@ -135,7 +141,14 @@ function readOne(tree: SourceTree, root: string, dirName: string, adapterEntry: 
     let fm: Record<string, unknown> = {};
     if (entryPath) {
       const text = readText(tree, entryPath);
-      fm = entryName.endsWith(".yaml") ? ((parseYaml(text) as Record<string, unknown> | null) ?? {}) : parseFrontmatter(text);
+      try {
+        const parsed = entryName.endsWith(".yaml") ? parseYaml(text) : parseFrontmatter(text);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("entry metadata must be a mapping");
+        fm = parsed as Record<string, unknown>;
+      } catch (e) {
+        diags.error("entry-invalid", `${entryPath}: ${(e as Error).message}`, entryPath);
+        continue;
+      }
     }
     const fs = describeDir(tree, r.path, rel, diags);
     fs.files.forEach((f) => files.set(f.real, `${layout?.type ?? "extra"}:${str(fm.name) ?? compName}`));
@@ -196,7 +209,7 @@ function readOne(tree: SourceTree, root: string, dirName: string, adapterEntry: 
         continue;
       }
       if (!realpath(tree, norm).ok) diags.error("dependency-missing", `${from} depends on ${d}, which does not exist`, from);
-      else if (!memberOf.has(norm)) diags.warn("dependency-not-in-plugin", `${from} depends on ${d}, which plugin.yaml does not list`, from);
+      else if (!memberOf.has(norm)) diags.error("dependency-not-in-plugin", `${from} depends on ${d}, which plugin.yaml does not list`, from);
     }
   }
 
@@ -289,6 +302,7 @@ function crossCheck(
   const set = (xs: string[]): string => [...new Set(xs)].sort().join(",");
   const real = portable.skills.filter((s) => !s.legacy).map((s) => s.name);
   const aSkills = adapter.components.skills.map((s) => s.name);
+  if (real.length !== aSkills.length) diags.warn("adapter-drift", `adapter skill count differs for ${plugin}: portable ${real.length}, adapter ${aSkills.length}`);
   const aSkillsAll = new Set(aSkills);
   const missingSkills = real.filter((n) => !aSkillsAll.has(n));
   if (missingSkills.length) diags.warn("adapter-drift", `adapter for ${plugin} lacks skill(s) ${missingSkills.join(", ")}`);

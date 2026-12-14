@@ -48,7 +48,7 @@ export function lockEntriesFor(lock: LockFile, source: Source): LockEntry[] {
   const out: LockEntry[] = [];
   for (const ref of refs) {
     const e = lock.locked.find((l) => l.source === source.id && l.ref === ref);
-    if (e) out.push(e);
+    if (e && e.repo === source.repo) out.push(e);
   }
   return out;
 }

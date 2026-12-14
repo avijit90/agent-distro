@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { sha40, slug } from "./common.ts";
+import { repository, sha40, slug } from "./common.ts";
 
 export const lockEntrySchema = z.strictObject({
   source: slug,
-  repo: z.string().min(1),
+  repo: repository,
   ref: z.string().min(1),
   refKind: z.enum(["tag", "branch", "commit"]),
   commit: sha40,

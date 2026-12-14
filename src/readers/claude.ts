@@ -507,10 +507,13 @@ export function readClaudePlugin(input: ClaudeInput): ClaudeResult {
         continue;
       }
       if (rel === "") continue;
-      const target = realpath(tree, at(rel));
+      let target = realpath(tree, at(rel));
       if (!target.ok) {
         // a path assembled with a wildcard or placeholder cannot be resolved; keep what exists up to it
-        continue;
+        const top = rel.split("/")[0] as string;
+        target = realpath(tree, at(top));
+        if (!target.ok || target.entry.type !== "dir") continue;
+        diags.warn("dynamic-token-path", `keeping ${top}/ for unresolved path ${t.suffix}`, t.file);
       }
       if (covered(target.path)) continue;
       const top = rel.split("/")[0] as string;

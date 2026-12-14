@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
-import { parseWith } from "./config.ts";
+import { ConfigError, parseWith } from "./config.ts";
 import type { Catalog } from "./schemas/catalog.ts";
 import { type ExtraFile, extraSchema } from "./schemas/extra.ts";
 import { type KindFile, kindSchema } from "./schemas/kind.ts";
@@ -54,16 +54,17 @@ const SEEDS: Record<string, Seed> = {
     evidence: ["https://code.claude.com/docs/en/plugins-reference#standard-layout"],
   },
   workflow: {
-    description: "A Claude Code workflow script (.js). Distinct from toolbox workflows, which are being converted to skills.",
+    description: "A legacy workflow script requiring migration into a discoverable skill.",
     origin: "claude-code",
-    claude: "native:workflows/",
-    evidence: ["https://code.claude.com/docs/en/plugins-reference#standard-layout"],
+    claude: "unsupported",
+    evidence: [],
+    notes: "Workflow behavior is distributed as skills. Legacy scripts are inventoried without claiming a native workflow type.",
   },
 };
 
 export function seedKind(kind: string, origin = "unknown"): KindFile {
   const seed = SEEDS[kind];
-  const placements = Object.fromEntries(TARGETS.map((t) => [t, t === "claude-code" && seed ? seed.claude : "undecided"])) as KindFile["placements"];
+  const placements = Object.fromEntries(TARGETS.map((t) => [t, kind === "workflow" ? "unsupported" : t === "claude-code" && seed ? seed.claude : "undecided"])) as KindFile["placements"];
   return {
     version: 1,
     kind,
@@ -139,7 +140,9 @@ export function validateKinds(dir: string, requiredKinds: Iterable<string> = [])
 // ---- extras/<kind>/<name>/extra.yaml -----------------------------------------------------------
 
 export function extraPath(kind: string, name: string): string {
-  return join("extras", kind, name.replace(/[^A-Za-z0-9._-]+/g, "-"), "extra.yaml");
+  const safe = name.replace(/[^A-Za-z0-9._-]+/g, "-");
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(kind) || !/[A-Za-z0-9]/.test(safe)) throw new ConfigError("extra kind/name must identify a safe non-dot directory");
+  return join("extras", kind, safe, "extra.yaml");
 }
 
 export function toExtraFile(catalog: Catalog): { path: string; data: ExtraFile }[] {
@@ -166,18 +169,40 @@ export function serializeExtra(e: ExtraFile): string {
   return stringifyYaml(e, { lineWidth: 0 });
 }
 
+/** Detect ambiguous output before writing anything. Select one ref/source when paths overlap. */
+export function extraCollisions(entries: ReturnType<typeof toExtraFile>): string[] {
+  const seen = new Map<string, ExtraFile>();
+  const collisions: string[] = [];
+  for (const { path, data } of entries) {
+    const prev = seen.get(path);
+    if (prev && serializeExtra(prev) !== serializeExtra(data)) {
+      collisions.push(`${path}: multiple source/plugin/ref identities; select --source and --ref before writing extras`);
+    }
+    seen.set(path, data);
+  }
+  return [...new Set(collisions)];
+}
+
+export function listExtraFiles(dir: string): string[] {
+  const out: string[] = [];
+  const visit = (rel: string): void => {
+    if (!existsSync(join(dir, rel))) return;
+    for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const child = join(rel, entry.name);
+      if (entry.isDirectory()) visit(child);
+      else if (entry.name === "extra.yaml") out.push(child);
+    }
+  };
+  visit("extras");
+  return out.sort();
+}
+
 export function writeExtras(dir: string, catalog: Catalog): { written: string[]; collisions: string[] } {
   const written: string[] = [];
-  const collisions: string[] = [];
-  const seen = new Map<string, string>();
-  for (const { path, data } of toExtraFile(catalog)) {
-    const id = `${data.source.id}/${data.source.plugin}`;
-    const prev = seen.get(path);
-    if (prev && prev !== id) {
-      collisions.push(`${path}: produced by both ${prev} and ${id}`);
-      continue;
-    }
-    seen.set(path, id);
+  const entries = toExtraFile(catalog);
+  const collisions = extraCollisions(entries);
+  if (collisions.length) return { written, collisions };
+  for (const { path, data } of entries) {
     const full = join(dir, path);
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, serializeExtra(data));

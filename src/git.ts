@@ -4,10 +4,11 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join as pjoin, resolve as presolve } from "node:path";
 import { dirname } from "./paths.ts";
+import { repository } from "./schemas/common.ts";
 import type { EntryType, SourceTree, TreeEntry } from "./tree.ts";
 
 const GIT_ENV = {
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_(DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/.test(key))),
   GIT_TERMINAL_PROMPT: "0",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_OPTIONAL_LOCKS: "0",
@@ -42,6 +43,7 @@ function run(args: string[], opts?: Parameters<typeof git>[1]): string {
 
 /** `owner/repo` shorthand and `github:owner/repo` become https GitHub URLs; everything else passes through. */
 export function normalizeRepoUrl(repo: string): string {
+  if (!repository.safeParse(repo).success) throw new GitError("invalid repository location; use a credential helper for authentication");
   const short = repo.replace(/^github:/, "");
   if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(short) && !short.startsWith(".")) {
     return `https://github.com/${short.replace(/\.git$/, "")}.git`;
@@ -68,15 +70,15 @@ export interface ResolvedRef {
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
-/** Resolve a ref against the remote without fetching anything. */
+/** Resolve a named ref against the remote; full commit ids are fetched to verify they exist. */
 export function resolveRef(repo: string, ref: string): ResolvedRef {
-  if (FULL_SHA.test(ref)) return { commit: ref, refKind: "commit" };
-  if (/^[0-9a-f]{7,39}$/i.test(ref)) {
-    throw new GitError(`ref "${ref}" looks like an abbreviated commit id; use the full 40-character id so the lock is unambiguous`);
+  if (FULL_SHA.test(ref)) {
+    ensureCommit(repo, ref);
+    return { commit: ref, refKind: "commit" };
   }
   const url = normalizeRepoUrl(repo);
   const base = ref.startsWith("refs/") ? [ref] : [`refs/tags/${ref}`, `refs/heads/${ref}`];
-  const out = run(["ls-remote", url, ...base, ...base.map((b) => `${b}^{}`)]);
+  const out = run(["ls-remote", "--", url, ...base, ...base.map((b) => `${b}^{}`)]);
   const rows = new Map<string, string>();
   for (const line of out.split("\n")) {
     const m = /^([0-9a-f]{40})\t(.+)$/.exec(line.trim());
@@ -94,6 +96,7 @@ export function resolveRef(repo: string, ref: string): ResolvedRef {
     return peel ? { commit: peel, refKind: "tag", tagObject: tagId } : { commit: tagId, refKind: "tag" };
   }
   if (headId) return { commit: headId, refKind: "branch" };
+  if (/^[0-9a-f]{7,39}$/i.test(ref)) throw new GitError(`ref "${ref}" is not a branch or tag and looks like an abbreviated commit id; use the full 40-character id`);
   throw new GitError(`ref "${ref}" not found in ${repo}`);
 }
 
@@ -116,10 +119,10 @@ export function ensureCommit(repo: string, commit: string): string {
   };
   if (has()) return path;
   try {
-    run(["fetch", "--quiet", "--no-tags", "--depth", "1", url, commit], { cwd: path });
+    run(["fetch", "--quiet", "--no-tags", "--depth", "1", "--", url, commit], { cwd: path });
   } catch {
     // some servers refuse to serve an unadvertised object id; fall back to every head and tag
-    run(["fetch", "--quiet", "--force", url, "+refs/heads/*:refs/cache/heads/*", "+refs/tags/*:refs/cache/tags/*"], { cwd: path });
+    run(["fetch", "--quiet", "--force", "--", url, "+refs/heads/*:refs/cache/heads/*", "+refs/tags/*:refs/cache/tags/*"], { cwd: path });
   }
   if (!has()) throw new GitError(`commit ${commit} is not reachable from any branch or tag of ${repo}`);
   return path;

@@ -49,6 +49,13 @@ describe("ref resolution against a real git remote", () => {
     assert.deepEqual(resolveRef(repo.url, first), { commit: first, refKind: "commit" });
     assert.throws(() => resolveRef(repo.url, first.slice(0, 10)), (e: unknown) => e instanceof GitError && /abbreviated/.test(e.message));
   });
+  it("accepts numeric or hex-looking tags but refuses a nonexistent full commit", () => {
+    git(repo.dir, "tag", "20261214");
+    git(repo.dir, "tag", "deadbeef");
+    assert.equal(resolveRef(repo.url, "20261214").refKind, "tag");
+    assert.equal(resolveRef(repo.url, "deadbeef").refKind, "tag");
+    assert.throws(() => resolveRef(repo.url, "d".repeat(40)), GitError);
+  });
   it("reports a missing ref, and refuses a name that is both a tag and a branch unless fully qualified", () => {
     assert.throws(() => resolveRef(repo.url, "nope"), /not found/);
     git(repo.dir, "branch", "both");

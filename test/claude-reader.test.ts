@@ -333,6 +333,23 @@ describe("Claude plugin reader: token references and dependency folders", () => 
     assert.deepEqual(r.tokens, []);
   });
 
+  it("preserves the existing directory prefix of a dynamically assembled token path", () => {
+    const t = memTree({
+      "agents/a.md": "---\nname: a\n---\n${CLAUDE_PLUGIN_ROOT}/dyn/${name}/x.md",
+      "dyn/actual/x.md": "resource",
+    });
+    const r = readPlugin(t);
+    assert.ok(r.preserved.some((p) => p.path === "dyn" && p.reason === "token-reference"));
+    assert.ok(r.diagnostics.some((d) => d.code === "dynamic-token-path"));
+  });
+
+  it("changes the content digest when a bundled script gains its executable bit", () => {
+    const t = memTree({ "skills/a/SKILL.md": "---\nname: a\n---\n", "skills/a/run.sh": "echo ok" });
+    const before = readPlugin(t).components.skills[0]!.digest;
+    t.addFile("skills/a/run.sh", "echo ok", { mode: "100755" });
+    assert.notEqual(readPlugin(t).components.skills[0]!.digest, before);
+  });
+
   it("is deterministic: the same tree always yields the same result", () => {
     const a = JSON.stringify(readPlugin(memTree(files), { root: "p" }));
     const b = JSON.stringify(readPlugin(memTree(files), { root: "p" }));

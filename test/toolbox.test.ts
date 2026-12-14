@@ -15,6 +15,7 @@ import { normalizeSource } from "../src/normalize.ts";
 import type { Source } from "../src/schemas/sources.ts";
 
 const COMMIT = "9e2a81dffabde655f5b69aca3c649e9bfe8e2306";
+const CONVERTED = "f5e42baa7dbe4f8c049e90b3cfb6d37f6440e21f";
 const source = sourcesFileSchema.parse(parse(readFileSync(join(ROOT, "sources.yaml"), "utf8"))).sources.find((s) => s.id === "agent-toolbox")!;
 
 function toolboxCatalog() {
@@ -193,6 +194,19 @@ function futureToolbox(extra: Record<string, string | { link: string }> = {}) {
 }
 
 describe("agent-toolbox layout after workflows are converted to skills", () => {
+  it("reads the actual committed migration, including the single merged standard-docs skill", () => {
+    const src = { ...source, ref: CONVERTED };
+    const lock = { version: 1 as const, locked: [{ source: src.id, repo: src.repo, ref: CONVERTED, refKind: "commit" as const, commit: CONVERTED }] };
+    const cat = buildCatalog({ version: 1, sources: [src] }, lock, { trees: () => snapshot("agent-toolbox-f5e42ba") });
+    catalogSchema.parse(cat);
+    assert.equal(cat.ok, true);
+    assert.deepEqual(cat.sources[0]!.packages.map((p) => [p.name, p.components.skills.length]), [["authoring-kit", 2], ["standard-docs", 1], ["workspace-kit", 13]]);
+    for (const p of cat.sources[0]!.packages) {
+      assert.ok(p.components.skills.every((s) => !s.legacy && s.entry?.endsWith("SKILL.md")));
+      assert.ok(!p.extras.some((e) => e.kind === "workflow"));
+      assert.ok(!p.diagnostics.some((d) => d.code === "duplicate-component" || d.code.includes("drift")));
+    }
+  });
   it("needs no workflows/ support: former workflows are ordinary skills, nothing is preserved or flagged legacy", () => {
     const r = readToolbox({ tree: futureToolbox(), root: "" });
     assert.deepEqual(r.diagnostics, []);
@@ -210,7 +224,7 @@ describe("agent-toolbox layout after workflows are converted to skills", () => {
       "components/plugins/docs/plugin.yaml": "name: docs\ncomponents:\n  - components/skills/docs-flow\n",
     });
     const p = readToolbox({ tree: t, root: "" }).packages[0]!;
-    assert.ok(p.diagnostics.some((d) => d.code === "dependency-not-in-plugin" && d.severity === "warning"));
+    assert.ok(p.diagnostics.some((d) => d.code === "dependency-not-in-plugin" && d.severity === "error"));
     const t2 = futureToolbox({ "components/skills/docs-flow/SKILL.md": "---\nname: docs-flow\ndepends_on: components/skills/ghost\n---\n" });
     assert.ok(readToolbox({ tree: t2, root: "" }).packages[0]!.diagnostics.some((d) => d.code === "dependency-missing" && d.severity === "error"));
   });
@@ -226,6 +240,29 @@ describe("agent-toolbox layout after workflows are converted to skills", () => {
     }
     const p = readToolbox({ tree: memTree(files), root: "" }).packages[0]!;
     assert.ok(p.diagnostics.some((d) => d.code === "adapter-drift" && /docs-flow/.test(d.message)));
+  });
+
+  it("diagnoses malformed YAML entry metadata without losing the remaining components", () => {
+    const t = futureToolbox({
+      "components/plugins/docs/plugin.yaml": "name: docs\ncomponents:\n  - components/hooks/broken\n  - components/skills/docs-writer\n",
+      "components/hooks/broken/hook.yaml": "event: [unclosed",
+    });
+    const p = readToolbox({ tree: t, root: "" }).packages[0]!;
+    assert.equal(p.components.hooks.length, 0);
+    assert.equal(p.components.skills[0]!.name, "docs-writer");
+    assert.ok(p.diagnostics.some((d) => d.code === "entry-invalid" && d.severity === "error"));
+  });
+
+  it("refuses duplicate component paths, including two paths to the same in-repo target", () => {
+    for (const second of ["./components/skills/docs-writer", "components/skills/alias"]) {
+      const t = futureToolbox({
+        "components/plugins/docs/plugin.yaml": `name: docs\ncomponents:\n  - components/skills/docs-writer\n  - ${second}\n`,
+        "components/skills/alias": { link: "docs-writer" },
+      });
+      const p = readToolbox({ tree: t, root: "" }).packages[0]!;
+      assert.equal(p.components.skills.length, 1);
+      assert.ok(p.diagnostics.some((d) => d.code === "duplicate-component" && d.severity === "error"));
+    }
   });
 
   it("rejects component entries in plugin.yaml that escape the repo, leave components/, or point at nothing", () => {
@@ -271,5 +308,9 @@ describe("agent-toolbox over real git (DISTRO_LIVE=1)", { skip: process.env.DIST
     assert.deepEqual(real, saved);
     const lock = { version: 1 as const, locked: [{ source: "agent-toolbox", repo: source.repo, ref: COMMIT, refKind: "commit" as const, commit: COMMIT }] };
     assert.deepEqual(buildCatalog({ version: 1, sources: [source] }, lock), toolboxCatalog());
+  });
+  it("the real converted toolbox commit matches its recorded migration fixture", () => {
+    const saved = JSON.parse(readFileSync(join(ROOT, "test/fixtures/snapshots/agent-toolbox-f5e42ba.json"), "utf8")) as Snapshot;
+    assert.deepEqual(record(openTree(source.repo, CONVERTED), source.repo), saved);
   });
 });

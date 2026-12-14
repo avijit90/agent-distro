@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { buildFromDir, summarize } from "./catalog.ts";
 import { ConfigError, loadLock, loadSources, serializeLock, writeLock } from "./config.ts";
 import { GitError } from "./git.ts";
-import { extraKindsIn, seedMissingKinds, validateExtras, validateKinds, writeExtras, toExtraFile, serializeExtra } from "./kinds.ts";
+import { extraKindsIn, seedMissingKinds, validateExtras, validateKinds, writeExtras, toExtraFile, serializeExtra, extraCollisions, listExtraFiles } from "./kinds.ts";
 import { buildLock, diffLock } from "./lock.ts";
 import { CatalogError } from "./catalog.ts";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ interface Args {
 }
 
 const VALUE_FLAGS = new Set(["dir", "source", "ref"]);
-const BOOL_FLAGS = new Set(["json", "check", "write", "help", "version"]);
+const BOOL_FLAGS = new Set(["json", "check", "write", "help", "version", "allow-moved-tags"]);
 
 export function parseArgs(argv: string[]): Args {
   const flags = new Map<string, string | true>();
@@ -30,7 +30,10 @@ export function parseArgs(argv: string[]): Args {
         const v = inline ?? argv[++i];
         if (v === undefined || v.startsWith("--")) throw new UsageError(`--${k} needs a value`);
         flags.set(k, v);
-      } else if (BOOL_FLAGS.has(k)) flags.set(k, true);
+      } else if (BOOL_FLAGS.has(k)) {
+        if (inline !== undefined) throw new UsageError(`--${k} does not accept a value`);
+        flags.set(k, true);
+      }
       else throw new UsageError(`unknown flag --${k}`);
     } else positionals.push(a);
   }
@@ -46,6 +49,7 @@ Usage: distro <command> [flags]
 Commands:
   lock       Resolve every ref in sources.yaml to a commit and write sources.lock
                --check   resolve again and fail if sources.lock would change
+               --allow-moved-tags   explicitly accept a changed release tag
   catalog    Normalize the locked sources into core types and extras
                --source <id>  --ref <ref>  limit what is read
                --write        also write extras/<kind>/<name>/extra.yaml and seed missing kinds/<kind>.yaml
@@ -70,7 +74,8 @@ export function run(argv: string[]): number {
   try {
     args = parseArgs(argv);
   } catch (e) {
-    process.stderr.write(`${(e as Error).message}\n\n${HELP}`);
+    if (argv.includes("--json")) emit(true, { ok: false, error: { code: "usage", message: (e as Error).message } }, []);
+    else process.stderr.write(`${(e as Error).message}\n\n${HELP}`);
     return 2;
   }
   const json = args.flags.has("json");
@@ -80,12 +85,14 @@ export function run(argv: string[]): number {
     return 0;
   }
   if (!args.command || args.flags.has("help") || args.command === "help") {
-    if (json) emit(true, { ok: true, commands: ["lock", "catalog", "validate"] }, []);
+    const ok = Boolean(args.command || args.flags.has("help"));
+    if (json) emit(true, { ok, commands: ["lock", "catalog", "validate"], ...(!ok ? { error: { code: "usage", message: "a command is required" } } : {}) }, []);
     else process.stdout.write(HELP);
     return args.command || args.flags.has("help") ? 0 : 2;
   }
   const dir = resolve(String(args.flags.get("dir") ?? "."));
   try {
+    if (args.positionals.length) throw new UsageError(`unexpected argument "${args.positionals[0]}"`);
     switch (args.command) {
       case "lock": return cmdLock(dir, args, json);
       case "catalog": return cmdCatalog(dir, args, json);
@@ -116,6 +123,8 @@ function cmdLock(dir: string, args: Args, json: boolean): number {
   }
   const before = loadLock(dir);
   const diff = diffLock(before, fresh);
+  const moved = fresh.locked.filter((f) => before?.locked.some((e) => e.source === f.source && e.ref === f.ref && e.repo === f.repo && e.refKind === "tag" && f.refKind === "tag" && (e.commit !== f.commit || e.tagObject !== f.tagObject)));
+  if (moved.length && !args.flags.has("allow-moved-tags")) throw new ConfigError(`release tag changed: ${moved.map((e) => `${e.source}@${e.ref}`).join(", ")}; inspect the change and use --allow-moved-tags to accept it`);
   writeLock(dir, fresh);
   emit(json, { ok: true, command: "lock", mode: "write", entries: fresh.locked.length, changed: diff, lock: fresh },
     [`wrote sources.lock (${fresh.locked.length} entries${diff.length ? `, ${diff.length} changed` : ", unchanged"})`, ...fresh.locked.map((e) => `  ${e.source}@${e.ref} ${e.commit.slice(0, 12)} (${e.refKind})`)]);
@@ -127,7 +136,14 @@ function cmdCatalog(dir: string, args: Args, json: boolean): number {
   const extra: Record<string, unknown> = {};
   const human = summarize(catalog);
   let ok = catalog.ok;
-  if (args.flags.has("write")) {
+  const planned = args.flags.has("write") || args.flags.has("check") ? toExtraFile(catalog) : [];
+  const collisions = extraCollisions(planned);
+  if (collisions.length) {
+    ok = false;
+    extra.collisions = collisions;
+    human.push(...collisions);
+  }
+  if (args.flags.has("write") && ok) {
     const kinds = seedMissingKinds(dir, catalog);
     const ex = writeExtras(dir, catalog);
     extra.written = { kinds, extras: ex.written };
@@ -138,8 +154,10 @@ function cmdCatalog(dir: string, args: Args, json: boolean): number {
     human.push(`wrote ${ex.written.length} extra(s); seeded ${kinds.length} kind file(s)`);
   }
   if (args.flags.has("check")) {
-    const problems: string[] = [];
-    for (const { path, data } of toExtraFile(catalog)) {
+    const problems: string[] = [...collisions];
+    const expected = new Set(planned.map((e) => e.path));
+    for (const path of listExtraFiles(dir)) if (!expected.has(path)) problems.push(`${path} is not produced by the selected locked sources`);
+    for (const { path, data } of planned) {
       const full = join(dir, path);
       if (!existsSync(full)) problems.push(`${path} is missing`);
       else if (readFileSync(full, "utf8") !== serializeExtra(data)) problems.push(`${path} differs from the locked sources`);
@@ -180,6 +198,7 @@ function cmdValidate(dir: string, json: boolean): number {
     for (const l of lock.locked) {
       const s = sources.sources.find((x) => x.id === l.source);
       if (!s) problems.push({ file: "sources.lock", message: `entry for unknown source ${l.source}` });
+      else if (s.repo !== l.repo) problems.push({ file: "sources.lock", message: `repository changed for ${l.source}; run distro lock` });
       else if (!(s.refs ?? [s.ref]).includes(l.ref)) problems.push({ file: "sources.lock", message: `entry ${l.source}@${l.ref} is not in sources.yaml` });
     }
   }

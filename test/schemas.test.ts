@@ -6,7 +6,7 @@ import { extraSchema } from "../src/schemas/extra.ts";
 import { kindSchema } from "../src/schemas/kind.ts";
 import { lockFileSchema } from "../src/schemas/lock.ts";
 import { sourcesFileSchema } from "../src/schemas/sources.ts";
-import { seedKind } from "../src/kinds.ts";
+import { extraPath, seedKind } from "../src/kinds.ts";
 
 const sha = "a".repeat(40);
 const src = { id: "s", repo: "o/r", kind: "toolbox", ref: "main" };
@@ -22,6 +22,12 @@ describe("placements", () => {
 });
 
 describe("sources.yaml schema", () => {
+  it("refuses git options and credential-bearing locations before they can be persisted", () => {
+    for (const repo of ["--version", "--upload-pack=anything", "https://token@example.com/r.git", "https://example.com/r?token=private", "ext::command"]) {
+      assert.ok(!sourcesFileSchema.safeParse({ version: 1, sources: [{ ...src, repo }] }).success);
+    }
+    assert.ok(sourcesFileSchema.safeParse({ version: 1, sources: [{ ...src, repo: "ssh://git@example.com/r.git" }] }).success);
+  });
   it("accepts ref or refs, forks with upstream, and a plugin filter", () => {
     assert.ok(sourcesFileSchema.safeParse({ version: 1, sources: [src, { ...src, id: "t", ref: undefined, refs: ["v1", "v2"], upstream: { repo: "up/r", ref: "main" }, plugins: ["a"] }] }).success);
   });
@@ -71,13 +77,18 @@ describe("kinds/<kind>.yaml schema", () => {
     for (const k of ["command", "policy", "theme", "monitor", "lsp-server", "executable", "workflow", "brand-new-kind"]) {
       const s = seedKind(k);
       assert.ok(kindSchema.safeParse(s).success, k);
-      for (const t of TARGETS.filter((x) => x !== "claude-code")) assert.equal(s.placements[t], "undecided", `${k}/${t}`);
+      for (const t of TARGETS.filter((x) => x !== "claude-code")) assert.equal(s.placements[t], k === "workflow" ? "unsupported" : "undecided", `${k}/${t}`);
     }
     assert.equal(seedKind("command").placements["claude-code"], "native:commands/");
   });
 });
 
 describe("extra.yaml schema", () => {
+  it("rejects dot-only names and unsafe kinds before constructing output paths", () => {
+    for (const name of [".", "..", "...", "///"]) assert.throws(() => extraPath("command", name));
+    assert.throws(() => extraPath("../command", "go"));
+    assert.equal(extraPath("command", "a/b"), "extras/command/a-b/extra.yaml");
+  });
   const extra = { version: 1, kind: "command", name: "go", origin: "portable", purpose: "", source: { id: "s", ref: "r", commit: sha, plugin: "p" }, files: ["a.md"], requires: [] };
   it("accepts a file-backed and an inline extra", () => {
     assert.ok(extraSchema.safeParse(extra).success);

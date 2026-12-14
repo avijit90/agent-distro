@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { catalogSchema } from "../src/schemas/catalog.ts";
@@ -62,6 +62,11 @@ describe("distro CLI", () => {
     assert.equal(stale.code, 1);
     assert.equal(stale.json().differences[0].kind, "changed");
     assert.equal(readFileSync(join(dir, "sources.lock"), "utf8"), lock1, "--check never writes");
+    const refused = distro(dir, "lock", "--json");
+    assert.equal(refused.code, 1);
+    assert.match(refused.json().error.message, /--allow-moved-tags/);
+    assert.equal(readFileSync(join(dir, "sources.lock"), "utf8"), lock1, "write mode also requires an explicit tag change decision");
+    assert.equal(distro(dir, "lock", "--allow-moved-tags", "--json").code, 0);
   });
 
   it("catalog --json is valid against the catalog schema and reads the locked commit, not the moved tag", () => {
@@ -132,6 +137,47 @@ describe("distro CLI", () => {
     assert.equal(bad.status, 2);
     const flag = spawnSync(process.execPath, [join(ROOT, "src/cli.ts"), "lock", "--nope"], { encoding: "utf8" });
     assert.equal(flag.status, 2);
+  });
+
+  it("keeps usage failures machine-readable, with matching ok and exit status", () => {
+    const dir = tmp("distro-usage-");
+    for (const args of [["--bogus", "--json"], ["--json"], ["lock", "--check=false", "--json"], ["catalog", "unexpected", "--json"]]) {
+      const r = distro(dir, ...args);
+      assert.equal(r.code, 2, args.join(" "));
+      assert.equal(r.json().ok, false);
+      assert.equal(r.json().error.code, "usage");
+      assert.equal(r.err, "");
+    }
+    assert.equal(distro(dir, "--help", "--json").code, 0);
+  });
+
+  it("refuses multi-ref extra collisions before any writes and reports orphan descriptors", () => {
+    const { repo, dir } = project();
+    repo.commit("new command", { "p/commands/go.md": "---\ndescription: changed\n---\n" });
+    git(repo.dir, "tag", "v2");
+    writeFileSync(join(dir, "sources.yaml"), readFileSync(join(dir, "sources.yaml"), "utf8").replace("ref: v1.2.0", "refs: [v1.2.0, v2]"));
+    assert.equal(distro(dir, "lock").code, 0);
+    const collision = distro(dir, "catalog", "--write", "--json");
+    assert.equal(collision.code, 1);
+    assert.match(collision.json().collisions[0], /select --source and --ref/);
+    assert.equal(existsSync(join(dir, "extras")), false);
+    assert.equal(existsSync(join(dir, "kinds")), false);
+    assert.equal(distro(dir, "catalog", "--ref", "v2", "--write", "--json").code, 0);
+    const ghost = join(dir, "extras/command/ghost/extra.yaml");
+    mkdirSync(join(dir, "extras/command/ghost"), { recursive: true });
+    writeFileSync(ghost, readFileSync(join(dir, "extras/command/go/extra.yaml")));
+    const check = distro(dir, "catalog", "--ref", "v2", "--check", "--json");
+    assert.equal(check.code, 1);
+    assert.ok(check.json().problems.some((p: string) => /ghost.*not produced/.test(p)));
+  });
+
+  it("ignores inherited Git working-tree context when resolving sources", () => {
+    const { dir } = project();
+    const r = spawnSync(process.execPath, [join(ROOT, "src/cli.ts"), "lock", "--dir", dir, "--json"], {
+      encoding: "utf8", env: { ...process.env, DISTRO_CACHE_DIR: cache, GIT_DIR: "/does/not/exist", GIT_WORK_TREE: "/does/not/exist" },
+    });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.equal(JSON.parse(r.stdout).ok, true);
   });
 
   it("an invalid sources.yaml is reported with the offending path, not a stack trace", () => {

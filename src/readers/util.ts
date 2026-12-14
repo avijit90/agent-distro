@@ -73,7 +73,8 @@ export function digestOf(tree: SourceTree, files: WalkedFile[]): string {
   const h = createHash("sha256");
   for (const f of files) {
     const oid = tree.entry(f.real)?.oid ?? "";
-    h.update(`${f.rel}\0${oid}\n`);
+    const mode = tree.entry(f.real)?.mode ?? "";
+    h.update(`${f.rel}\0${mode}\0${oid}\n`);
   }
   return h.digest("hex");
 }

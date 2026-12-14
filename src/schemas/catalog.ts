@@ -39,7 +39,7 @@ const componentBase = {
   /** repo-relative paths of other components this one declares it needs */
   dependsOn: z.array(z.string()).optional(),
   fileCount: z.number().int().nonnegative(),
-  /** sha256 over the sorted (relative path, blob id) pairs, so identical content has an identical digest */
+  /** sha256 over sorted (relative path, executable mode, blob id) tuples */
   digest: z.string().regex(/^[0-9a-f]{64}$/),
   /** marks a component read from a layout being retired (e.g. a toolbox workflow normalised as a skill) */
   legacy: z.string().optional(),
